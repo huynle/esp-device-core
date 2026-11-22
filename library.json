@@ -27,7 +27,7 @@
     },
     {
       "name": "esp-fleet-ota",
-      "version": "https://github.com/huynle-dev/esp-fleet-ota.git#2adb81adbaee31ddb41755281d23624e4836e5d9"
+      "version": "https://github.com/huynle/esp-fleet-ota.git#2adb81adbaee31ddb41755281d23624e4836e5d9"
     }
   ],
   "build": {

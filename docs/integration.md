@@ -9,7 +9,7 @@ lib_deps =
     symlink://../../esp-device-core          ; or a pinned git URL
     bblanchon/ArduinoJson@^7.2.0
     knolleary/PubSubClient@^2.8
-    https://github.com/huynle-dev/esp-fleet-ota.git#<pinned commit>
+    https://github.com/huynle/esp-fleet-ota.git#<pinned commit>
 lib_ldf_mode = deep+
 build_flags =
     -std=gnu++17

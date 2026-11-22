@@ -7,7 +7,7 @@ firmware, so every part has run on real hardware:
 - **Gateway tunnel + on-device MCP server**: one TLS WebSocket to an MCP gateway, a JSON-RPC 2.0 server behind it, with a tool registry, streamed
   responses and a low-memory guard that refuses requests instead of crashing.
 - **MQTT telemetry over TLS**: publish only, backoff, heap-based start/shed rules, and a telemetry source you implement.
-- **Signed OTA**: the generic half of [esp-fleet-ota](https://github.com/huynle-dev/esp-fleet-ota) (scheduler, queue, status, console, MCP tools) plus
+- **Signed OTA**: the generic half of [esp-fleet-ota](https://github.com/huynle/esp-fleet-ota) (scheduler, queue, status, console, MCP tools) plus
   the LAN push OTA.
 - **Guards**: heap watermarks, task watchdog around blocking handshakes, certificate verification on every TLS session.
 
