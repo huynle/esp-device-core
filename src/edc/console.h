@@ -1,0 +1,50 @@
+// USB console command parser . Pure logic, no Arduino headers.
+// The console is the ONLY place that can reveal the setup PIN. Secrets typed here are never echoed.
+#pragma once
+#include <string>
+#include <vector>
+#include <memory>
+#include "edc/config_registry.h"
+#include "edc/device_config.h"
+
+class IConsoleHost {
+public:
+    virtual ~IConsoleHost() = default;
+    virtual std::string statusText() = 0;        // one-screen runtime status (must not contain secrets)
+    virtual void requestReboot() = 0;
+    virtual void requestPortal() = 0;
+    virtual void requestFactoryReset() = 0;      // host does: verified OFF, erase config, reboot
+    // `ota status|check|update <version>`: returns the JSON line to print. Hosts without OTA keep the default.
+    virtual std::string otaCommand(const std::string& sub, const std::string& arg) { (void)sub; (void)arg; return "error: ota not available"; }
+};
+
+constexpr size_t CONSOLE_MAX_LINE = 256;
+
+// Accumulates serial bytes into lines. Overlong lines are flagged and dropped.
+class LineBuffer {
+public:
+    enum class Result { None, Line, Overflow };
+    Result feed(char c);                         // returns Line/Overflow when a terminator arrives
+    const std::string& line() const { return line_; }
+private:
+    std::string line_;
+    bool overflow_ = false;
+    bool done_ = false;
+};
+
+class Console {
+public:
+    // `working` is the editable copy; `store` receives it on `save`.
+    Console(CoreConfig& working, IConfigStore& store, IConsoleHost& host);
+    // Executes one line, returns the text to print (without trailing newline; may be empty).
+    std::string handle(const std::string& line);
+    bool dirty() const;
+    // The line with secret arguments replaced by "***" - the only form allowed in logs/history.
+    static std::string redactForLog(const std::string& line);
+
+private:
+    CoreConfig& working_;
+    std::unique_ptr<CoreConfig> saved_;
+    IConfigStore& store_;
+    IConsoleHost& host_;
+};
