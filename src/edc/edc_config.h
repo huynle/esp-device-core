@@ -48,6 +48,11 @@
 #define EDC_MQTT_DROP_FREE 20000
 #endif
 
+// ---- features ----
+#ifndef EDC_MQTT
+#define EDC_MQTT 1                       // 0: the runtime never starts MQTT (the class is still linked)
+#endif
+
 // ---- MCP ----
 #ifndef EDC_MIN_FREE_BLOCK
 #define EDC_MIN_FREE_BLOCK 8192          // MCP requests are refused (HTTP 503) below this largest free block

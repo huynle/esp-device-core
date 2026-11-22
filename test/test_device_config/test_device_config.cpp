@@ -3,6 +3,8 @@
 #include <string>
 #include "edc/config_registry.h"
 
+using MemConfigStore = MemConfigStoreT<CoreConfig>;
+
 void setUp() { deviceRegistry().resetProduct(); deviceRegistry().profile().slug = "dev"; }
 void tearDown() {}
 

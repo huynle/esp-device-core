@@ -2,12 +2,33 @@
   "name": "esp-device-core",
   "version": "0.1.0",
   "description": "Shared runtime for ESP32-family devices: provisioning (config registry, console, setup portal), gateway tunnel + on-device MCP server with a tool registry, MQTT telemetry over TLS, signed OTA glue, heap guards.",
-  "keywords": ["esp32", "esp32c3", "esp32s3", "mcp", "mqtt", "provisioning", "ota"],
+  "keywords": [
+    "esp32",
+    "esp32c3",
+    "esp32s3",
+    "mcp",
+    "mqtt",
+    "provisioning",
+    "ota"
+  ],
   "license": "MIT",
-  "frameworks": ["arduino", "*"],
-  "platforms": ["espressif32", "native"],
+  "frameworks": [
+    "arduino",
+    "*"
+  ],
+  "platforms": [
+    "espressif32",
+    "native"
+  ],
   "dependencies": [
-    {"name": "ArduinoJson", "version": "^7.2.0"}
+    {
+      "name": "ArduinoJson",
+      "version": "^7.2.0"
+    },
+    {
+      "name": "esp-fleet-ota",
+      "version": "https://github.com/huynle-dev/esp-fleet-ota.git#2adb81adbaee31ddb41755281d23624e4836e5d9"
+    }
   ],
   "build": {
     "srcDir": "src",
@@ -15,6 +36,10 @@
     "libArchive": false
   },
   "export": {
-    "exclude": [".pio", ".worktrees", "test"]
+    "exclude": [
+      ".pio",
+      ".worktrees",
+      "test"
+    ]
   }
 }

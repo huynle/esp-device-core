@@ -1,0 +1,25 @@
+# Extension points
+
+Where a product, or a later version of this library, plugs in. Each one is an existing interface; none of them needs a change to the core to use.
+
+| Extension point | Where | What a product does | Reserved for later |
+|---|---|---|---|
+| **Config registry** | `ConfigRegistry::add(SettingDef)`, `ProductProfile` | declares its settings (key, NVS key, type, default, range, validation, secret, safety, reboot need, `remote_settable`), console commands, portal fields | a `device_config` MCP tool built on `applyRemote()` |
+| **Tool registry** | `McpServer::addTool(ToolDef)`, `ToolCall` | registers its tools; each has a lazily built schema, a handler, annotations and an optional heap-guard exemption | core tools such as `device_info` registered with the same call |
+| **Telemetry field provider** | `ITelemetrySource`, `MqttRuntimeHooks` | supplies the sequence, the sample time and the payload formatter; supplies the retained status document | extra core fields (e.g. a device status block) |
+| **Portal extension** | `IPortalExtension` | renders and applies its own fieldset in the setup form | |
+| **Console command** | `ConsoleCommandDef` | adds a command that changes the config through the same checked `change` as the built-ins | |
+| **OTA policy** | `IOtaPolicy`, `IOtaHost`, `fota::IDeviceHooks`, `OtaProduct` | decides when an update may start, what runs before it, what the self-test checks, which keys it trusts | fleet-wide update scheduling |
+| **Runtime hooks** | `DeviceHooks` | `boardInit`, `build`, `tick`, `faulted`, `beforeFactoryReset`, `beforeLanOta`, status texts | a hook for fleet check-in |
+| **Build knobs** | `edc_user_config.h`, `EDC_*` | maps product flags onto the library's | |
+| **Memory harness** | `edc/testing/memory_budget.h` | measures the largest allocation and the peak of its own response paths; fails the Nth allocation | |
+
+## The remote-settings rule (read before using `applyRemote`)
+
+`remote_settable` is false by default. `ConfigRegistry::add()` refuses a declaration that is `remote_settable` and also `secret` or `safety`, and `ConfigRegistry::applyRemote()`
+checks `remoteAllowed()` again at the moment of use, then parses the value against the declared type and range, runs every validator on a copy, and applies it only if nothing it
+touches is invalid. A future remote tool must go through `applyRemote()` and must not write fields itself. All core settings are non-remote today (`test_no_core_setting_is_remote_settable`).
+
+## Not implemented yet (deliberately)
+
+A `device_info` tool, a remote settings tool, fleet hooks (check-in, staged rollout), and any command path over MQTT. The extension points above are where they attach.

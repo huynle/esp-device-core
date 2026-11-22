@@ -76,7 +76,6 @@ public:
     Config data;
     int saves = 0, erases = 0;
 };
-using MemConfigStore = MemConfigStoreT<CoreConfig>;
 
 // Setup PIN: 8 decimal digits derived from a hardware-RNG word.
 std::string setupPinFromRandom(uint32_t r);

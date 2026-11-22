@@ -13,6 +13,7 @@ struct Host : IConsoleHost {
     std::string otaCommand(const std::string& sub, const std::string& arg) override { otaCalls.push_back(sub + "|" + arg); return "{\"from\":\"host\",\"sub\":\"" + sub + "\"}"; }
 };
 
+using MemConfigStore = MemConfigStoreT<CoreConfig>;
 static const char* PIN = "73190284";
 static CoreConfig cfg;
 static MemConfigStore store;

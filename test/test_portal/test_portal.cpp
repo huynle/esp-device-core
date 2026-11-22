@@ -3,6 +3,7 @@
 #include <string>
 #include "edc/portal.h"
 
+using MemConfigStore = MemConfigStoreT<CoreConfig>;
 static const char* SECRET_WIFI = "wifiSECRET-xyz123";
 static const char* SECRET_TOKEN = "mgt_TOKENSECRET_abcdef";
 static const char* SECRET_MQTT = "mqttSECRET-pw";

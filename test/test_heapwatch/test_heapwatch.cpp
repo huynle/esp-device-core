@@ -92,17 +92,6 @@ void test_mqtt_sheds_accumulate_across_reconnects() {
     }
 }
 
-// ---- device info
-class P : public IPlatformInfo {
-public:
-    PlatformInfo get() override {
-        PlatformInfo p;
-        p.heap_free = 38000; p.heap_min_free = 17200; p.heap_largest_block = 28000; p.heap_min_largest_block = 21000;
-        p.mqtt.enabled = true; p.mqtt.sheds = 3;
-        return p;
-    }
-};
-
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_heapwatch_starts_unknown);
