@@ -1,0 +1,39 @@
+// Platform values the core cannot know (heap, reset reason, WiFi/tunnel state, gateway host). The firmware glue
+// implements IPlatformInfo; tests inject a fake. The struct deliberately has NO secret-bearing field (no tunnel token,
+// WiFi/MQTT/OTA password, setup PIN): a device-info tool can only ever expose what is declared here. No Arduino headers.
+#pragma once
+#include <cstdint>
+#include <string>
+
+// MQTT state for a device-info tool (no credentials, no host, no topics: only counters, flags and a short reason).
+struct MqttStats {
+    bool enabled = false, tls = false, connected = false;
+    uint32_t reconnects = 0, published = 0, dropped = 0;
+    uint32_t sheds = 0;              // times a running session was dropped for low memory
+    std::string last_error;          // short reason of the last failure, empty if none
+};
+
+struct PlatformInfo {
+    std::string device_name;
+    std::string build;               // e.g. "0.2.0 Nov 14 2026 12:00:00"
+    std::string reset_reason;        // from the platform, e.g. "power-on", "task-watchdog"
+    uint32_t heap_free = 0, heap_min_free = 0;
+    uint32_t heap_min_largest_block = 0;   // smallest largest-free-block seen since boot (HeapWatch)
+    uint32_t heap_largest_block = 0;   // largest single allocation that would succeed right now (fragmentation!)
+    bool wifi_connected = false;
+    int wifi_rssi = 0;
+    std::string wifi_ip;
+    std::string wifi_ssid;           // the SSID is not a secret; the password is not representable here
+    bool tunnel_up = false;
+    uint32_t tunnel_reconnects = 0;
+    int tunnel_last_close_code = 0;  // 0: none yet
+    std::string gateway_host;
+    bool mqtt_enabled = false;
+    MqttStats mqtt;
+};
+
+class IPlatformInfo {
+public:
+    virtual ~IPlatformInfo() = default;
+    virtual PlatformInfo get() = 0;
+};
