@@ -35,7 +35,7 @@ bool mqttPacketFits(size_t topicLen, size_t payloadLen);
 
 // ---- the retained status message ------------------------------------------------------------------------------------------
 // What a product's own status document may take so that the identity keys (device_status.h) still fit one packet on the longest topic
-// (1647 B with the default 2 KB buffer). A bigger document is still published, without the identity keys that no longer fit.
+// (1537 B with the default 2 KB buffer). A bigger document is still published, without the identity keys that no longer fit.
 constexpr size_t MQTT_STATUS_RESERVED = STATUS_IDENTITY_MAX_BYTES + MQTT_MAX_TOPIC_BYTES + MQTT_PACKET_OVERHEAD;
 constexpr size_t MQTT_STATUS_PRODUCT_BUDGET = MQTT_BUFFER_BYTES > MQTT_STATUS_RESERVED ? MQTT_BUFFER_BYTES - MQTT_STATUS_RESERVED : 0;
 // The product's status document in buf[0..n) plus the identity keys, limited to what fits one MQTT packet on a `topicLen` topic (and `cap`).

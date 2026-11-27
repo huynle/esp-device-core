@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <string>
 #include "edc/config_registry.h"
+#include "edc/crash_record.h"
 #include "edc/platform_info.h"
 
 // "a0:b1:c2:d3:e4:f5": lowercase hex, colons, octet 0 first (the order the radio sends it in)
@@ -35,12 +36,14 @@ struct StatusIdentity {
     std::string board;          // ProductProfile::board; "" when the product does not name one (the key is still present)
     int rssi = 0;               // dBm, same value as the product's wifi_rssi
     std::string config_hash;    // configHash() of the running configuration
+    std::string last_crash;     // JSON value: crashReportSummaryJson() of the previous boot; "" or "null": null
 };
 StatusIdentity statusIdentity(const PlatformInfo& p, const ProductProfile& profile);
 
 // Upper bound of what statusAppendIdentity adds with values inside the documented limits (device_name <= 32, product <= 32, board <= 48,
-// chip <= 16 characters, none needing JSON escapes). Budget the product's status payload so that payload + this fits the MQTT buffer.
-constexpr size_t STATUS_IDENTITY_MAX_BYTES = 320;
+// chip <= 16 characters, none needing JSON escapes, last_crash a crashReportSummaryJson()). Budget the product's status payload so that payload + this fits the MQTT buffer.
+constexpr size_t STATUS_LAST_CRASH_MAX_BYTES = 14 + CRASH_SUMMARY_MAX_BYTES;    // ,"last_crash": + the summary
+constexpr size_t STATUS_IDENTITY_MAX_BYTES = 320 + STATUS_LAST_CRASH_MAX_BYTES;
 
 // `buf[0..len)` holds the product's status document. If it is a JSON object, the identity keys missing at its top level are appended before
 // the closing brace, and the new length is returned (buf stays NUL terminated when there is room). The result is limited to `cap` bytes.

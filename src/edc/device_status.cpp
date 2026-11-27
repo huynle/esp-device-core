@@ -79,13 +79,14 @@ StatusIdentity statusIdentity(const PlatformInfo& p, const ProductProfile& profi
     id.board = profile.board;
     id.rssi = p.wifi_rssi;
     id.config_hash = p.config_hash;
+    id.last_crash = p.last_crash_summary;
     return id;
 }
 
 namespace {
 
-enum Key { kDeviceId, kDeviceName, kProduct, kChip, kBoard, kRssi, kConfigHash, kKeys };
-const char* const kNames[kKeys] = {"device_id", "device_name", "product", "chip", "board", "rssi", "config_hash"};
+enum Key { kDeviceId, kDeviceName, kProduct, kChip, kBoard, kRssi, kConfigHash, kLastCrash, kKeys };
+const char* const kNames[kKeys] = {"device_id", "device_name", "product", "chip", "board", "rssi", "config_hash", "last_crash"};
 
 bool ws(char ch) { return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n'; }
 
@@ -160,6 +161,7 @@ void emitIdentity(Emit& e, const StatusIdentity& id, const bool present[kKeys], 
             case kBoard: e.str(id.board); break;
             case kRssi: { char b[16]; snprintf(b, sizeof b, "%d", id.rssi); e.raw(b); break; }
             case kConfigHash: e.str(id.config_hash); break;
+            case kLastCrash: e.raw(id.last_crash.empty() ? "null" : id.last_crash.c_str()); break;   // a JSON value (crashReportSummaryJson)
         }
     }
 }
@@ -173,7 +175,7 @@ size_t statusAppendIdentity(char* buf, size_t len, size_t cap, const StatusIdent
     while (close > open && ws(buf[close - 1])) close--;
     if (open >= close || buf[open] != '{' || buf[close - 1] != '}') return len;
     close--;                                                            // index of the closing brace
-    bool present[kKeys] = {false, false, false, false, false, false, false};
+    bool present[kKeys] = {};
     bool empty = true;
     if (!scanObject(buf, open, close, present, empty)) return len;
     Emit count{nullptr, 0};

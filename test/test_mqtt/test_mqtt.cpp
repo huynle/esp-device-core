@@ -9,6 +9,7 @@
 #include <optional>
 #include <vector>
 #include "edc/config_registry.h"
+#include "edc/crash_record.h"
 #include "edc/mqtt_logic.h"
 #include "edc/device_status.h"
 
@@ -424,6 +425,8 @@ static StatusIdentity worstIdentity() {
     StatusIdentity id;
     id.device_id = "a0:b1:c2:d3:e4:f5"; id.device_name = std::string(32, 'n'); id.product = std::string(32, 'p');
     id.chip = std::string(16, 'c'); id.board = std::string(48, 'b'); id.rssi = -2147483647 - 1; id.config_hash = std::string(64, 'f');
+    id.last_crash = "{\"reason\":\"" + std::string(CRASH_REASON_MAX - 1, 'r') + "\",\"exc\":\"" + std::string(CRASH_EXC_MAX - 1, 'e') + "\",\"pc\":\"0xffffffff\"}";
+    TEST_ASSERT_TRUE(id.last_crash.size() < CRASH_SUMMARY_MAX_BYTES);
     return id;
 }
 static size_t fill(char* buf, size_t total) {                    // a JSON object of exactly `total` bytes: {"x":"aaaa..."}
@@ -461,6 +464,8 @@ void test_no_identity_leaves_the_status_unchanged() {
 void test_a_product_status_inside_its_budget_always_gets_the_full_identity() {
     TEST_ASSERT_EQUAL(MQTT_BUFFER_BYTES, MQTT_STATUS_PRODUCT_BUDGET + STATUS_IDENTITY_MAX_BYTES + MQTT_MAX_TOPIC_BYTES + MQTT_PACKET_OVERHEAD);
     TEST_ASSERT_TRUE_MESSAGE(MQTT_STATUS_PRODUCT_BUDGET >= 1536, "a product keeps at least 1.5 KB for its own status fields");
+    TEST_ASSERT_EQUAL_MESSAGE(1537, MQTT_STATUS_PRODUCT_BUDGET, "documented in docs/integration.md (0.3.0: last_crash added)");
+    TEST_ASSERT_TRUE(STATUS_IDENTITY_MAX_BYTES >= 320 + STATUS_LAST_CRASH_MAX_BYTES);
     static char buf[MQTT_BUFFER_BYTES];
     const StatusIdentity id = worstIdentity();
     const size_t n = mqttStatusWithIdentity(buf, fill(buf, MQTT_STATUS_PRODUCT_BUDGET), sizeof buf, MQTT_MAX_TOPIC_BYTES, &id);
@@ -468,7 +473,8 @@ void test_a_product_status_inside_its_budget_always_gets_the_full_identity() {
     TEST_ASSERT_TRUE(mqttPacketFits(MQTT_MAX_TOPIC_BYTES, n));
     JsonDocument d;
     TEST_ASSERT_FALSE(deserializeJson(d, buf, n));
-    TEST_ASSERT_EQUAL(8, d.as<JsonObject>().size());
+    TEST_ASSERT_EQUAL(9, d.as<JsonObject>().size());                  // x + 7 identity keys + last_crash (0.3.0)
+    TEST_ASSERT_EQUAL_STRING(std::string(CRASH_REASON_MAX - 1, 'r').c_str(), d["last_crash"]["reason"]);
 }
 
 int main() {

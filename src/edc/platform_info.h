@@ -21,6 +21,8 @@ struct PlatformInfo {
     std::string config_hash;         // configHash() of the running configuration (non-secret settings only)
     std::string build;               // e.g. "0.2.0 Nov 14 2026 12:00:00"
     std::string reset_reason;        // from the platform, e.g. "power-on", "task-watchdog"
+    std::string last_crash = "null";   // what the previous boot died of: crashReportJson() (edc/crash_record.h), "null" when it did not crash
+    std::string last_crash_summary = "null";  // the same, short (crashReportSummaryJson): the last_crash key of the retained MQTT status
     uint32_t heap_free = 0, heap_min_free = 0;
     uint32_t heap_min_largest_block = 0;   // smallest largest-free-block seen since boot (HeapWatch)
     uint32_t heap_largest_block = 0;   // largest single allocation that would succeed right now (fragmentation!)

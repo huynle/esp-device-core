@@ -5,6 +5,7 @@
 #include <cstring>
 #include <string>
 #include "edc/config_registry.h"
+#include "edc/crash_record.h"
 #include "edc/device_status.h"
 #include "edc/sha256.h"
 
@@ -273,7 +274,7 @@ void test_an_empty_object_gets_the_keys_without_a_leading_comma() {
     TEST_ASSERT_EQUAL('"', buf[1]);
     JsonDocument d;
     TEST_ASSERT_FALSE(deserializeJson(d, buf, n));
-    TEST_ASSERT_EQUAL(7, d.as<JsonObject>().size());
+    TEST_ASSERT_EQUAL(8, d.as<JsonObject>().size());
 }
 void test_a_key_the_product_already_has_is_never_duplicated_or_overwritten() {
     char buf[512];
@@ -341,8 +342,47 @@ void test_values_are_json_escaped() {
     TEST_ASSERT_FALSE(deserializeJson(d, buf, n));
     TEST_ASSERT_EQUAL_STRING("we\"ird\\name\n", d["product"].as<const char*>());
 }
+static std::string worstCrashSummary() {
+    CrashCapture c;
+    c.exc = "an exception text that is far too long to be kept whole"; c.pc = 0xFFFFFFFF; c.has_pc = true;
+    CrashRecord rtc;
+    crashRecordWrite(rtc, c);
+    const CrashReport r = crashReportFromBoot(rtc, "interrupt-watchdog-xx");
+    char b[CRASH_SUMMARY_MAX_BYTES];
+    return std::string(b, crashReportSummaryJson(r, b, sizeof b));
+}
+void test_last_crash_is_null_without_a_crash_and_the_summary_object_after_one() {
+    char buf[768];
+    size_t n = statusAppendIdentity(buf, put(buf, sizeof buf, "{\"a\":1}"), sizeof buf, sampleId());
+    JsonDocument d;
+    TEST_ASSERT_FALSE(deserializeJson(d, buf, n));
+    TEST_ASSERT_TRUE_MESSAGE(d["last_crash"].isNull() && d.as<JsonObject>()["last_crash"].is<JsonVariant>(), "present, and null");
+    TEST_ASSERT_TRUE(std::string(buf, n).find("\"last_crash\":null") != std::string::npos);
+    StatusIdentity id = sampleId();
+    id.last_crash = "{\"reason\":\"task-watchdog\",\"exc\":null,\"pc\":null}";
+    n = statusAppendIdentity(buf, put(buf, sizeof buf, "{\"a\":1}"), sizeof buf, id);
+    JsonDocument e;
+    TEST_ASSERT_FALSE(deserializeJson(e, buf, n));
+    TEST_ASSERT_EQUAL_STRING("task-watchdog", e["last_crash"]["reason"]);
+    TEST_ASSERT_EQUAL_STRING("esp32c3", e["chip"]);
+    n = statusAppendIdentity(buf, put(buf, sizeof buf, "{\"last_crash\":\"mine\"}"), sizeof buf, id);   // the product's own key wins
+    JsonDocument f;
+    TEST_ASSERT_FALSE(deserializeJson(f, buf, n));
+    TEST_ASSERT_EQUAL_STRING("mine", f["last_crash"]);
+}
+void test_the_platform_hands_the_crash_summary_to_the_identity() {
+    PlatformInfo p = fakePlatform();
+    TEST_ASSERT_EQUAL_STRING("null", p.last_crash.c_str());
+    TEST_ASSERT_EQUAL_STRING("null", p.last_crash_summary.c_str());
+    p.last_crash_summary = "{\"reason\":\"panic\",\"exc\":null,\"pc\":null}";
+    ProductProfile prof;
+    prof.slug = "lamp";
+    TEST_ASSERT_EQUAL_STRING(p.last_crash_summary.c_str(), statusIdentity(p, prof).last_crash.c_str());
+}
 void test_the_identity_adds_at_most_the_documented_bound() {
     StatusIdentity id;
+    id.last_crash = worstCrashSummary();
+    TEST_ASSERT_TRUE(id.last_crash.size() > 60);
     id.device_id = "a0:b1:c2:d3:e4:f5";
     id.device_name = std::string(32, 'n');
     id.product = std::string(32, 'p');
@@ -384,6 +424,8 @@ int main() {
     RUN_TEST(test_not_an_object_is_left_alone);
     RUN_TEST(test_when_the_result_would_not_fit_the_product_payload_goes_out_unchanged);
     RUN_TEST(test_values_are_json_escaped);
+    RUN_TEST(test_last_crash_is_null_without_a_crash_and_the_summary_object_after_one);
+    RUN_TEST(test_the_platform_hands_the_crash_summary_to_the_identity);
     RUN_TEST(test_the_identity_adds_at_most_the_documented_bound);
     return UNITY_END();
 }
