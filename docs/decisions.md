@@ -44,3 +44,16 @@ A lint fails if `setInsecure` appears anywhere else.
 
 ## D10. Names
 The base64 header is `edc/base64.h`, not `base64.h`: the Arduino core ships a `base64.h` that HTTPClient includes, and a header with that name shadows it (the build fails with `base64 has not been declared`). Every library header lives under `edc/`.
+
+## D11. The runtime adds the identity to the product's status document
+Fleet tools need to know which device a retained status message is from (`device_id`, `device_name`, `product`, `chip`, `board`, `rssi`, `config_hash`) on every device,
+including products already in the field. The status document is the product's, so the runtime appends the identity keys to whatever JSON object `statusPayload` wrote: a scan
+of the top-level keys and an append before the closing brace, no parse and no allocation. A key the product already has stays the product's; when the result would not fit one
+packet, the product's document goes out unchanged, so an existing consumer never loses what it had. **Rejected:** parsing and re-serialising with ArduinoJson (a second
+document per publish on a fragmented heap), and an opt-in helper each product must call (existing products would publish nothing new). `board` is always present (`""` when the
+product names none) so a consumer never has to tell a missing key from an empty one.
+
+## D12. A portable SHA-256 for the configuration hash
+`config_hash` must be computable in native tests exactly as on the device. The library has no crypto dependency on the host (esp-fleet-ota uses OpenSSL there and mbedTLS on the
+device), so `edc/sha256.h` is a small FIPS 180-4 implementation used on both, checked against the standard vectors. It hashes public data only. The canonical text is
+versioned (`edc-config-v1`), sorted by key, type-tagged and length-prefixed, and streamed into the hash (about 70 B peak allocation, measured in `test_memory_budget`).

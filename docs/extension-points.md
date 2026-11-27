@@ -6,7 +6,7 @@ Where a product, or a later version of this library, plugs in. Each one is an ex
 |---|---|---|---|
 | **Config registry** | `ConfigRegistry::add(SettingDef)`, `ProductProfile` | declares its settings (key, NVS key, type, default, range, validation, secret, safety, reboot need, `remote_settable`), console commands, portal fields | a `device_config` MCP tool built on `applyRemote()` |
 | **Tool registry** | `McpServer::addTool(ToolDef)`, `ToolCall` | registers its tools; each has a lazily built schema, a handler, annotations and an optional heap-guard exemption | core tools such as `device_info` registered with the same call |
-| **Telemetry field provider** | `ITelemetrySource`, `MqttRuntimeHooks` | supplies the sequence, the sample time and the payload formatter; supplies the retained status document | extra core fields (e.g. a device status block) |
+| **Telemetry field provider** | `ITelemetrySource`, `MqttRuntimeHooks` | supplies the sequence, the sample time and the payload formatter; supplies the retained status document (the runtime adds the identity keys, see integration.md) | more core status keys (only ever added) |
 | **Portal extension** | `IPortalExtension` | renders and applies its own fieldset in the setup form | |
 | **Console command** | `ConsoleCommandDef` | adds a command that changes the config through the same checked `change` as the built-ins | |
 | **OTA policy** | `IOtaPolicy`, `IOtaHost`, `fota::IDeviceHooks`, `OtaProduct` | decides when an update may start, what runs before it, what the self-test checks, which keys it trusts | fleet-wide update scheduling |
