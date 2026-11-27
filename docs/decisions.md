@@ -98,3 +98,28 @@ record (registers and backtrace, up to 352 B) would have cut the product's budge
 in its worst case, and 0.2.0 promised a product at least 1.5 KB. So the status gets a summary (`reason`, `exc`, `pc`; at most 96 B), which says *that* a device
 crashed and roughly where, and the full record is in `PlatformInfo::last_crash`, on the console `status` and in the boot line that `device_logs` returns. The product
 budget is now 1537 B. **Rejected:** a separate, best-effort append after the identity (the identity would no longer be the one all-or-nothing contract).
+
+## D17. The dev channel is a build-time product opt-in
+esp-fleet-ota added the channel `dev` for bench builds. A device must never fetch it in the field, whoever has console access, so selecting it is decided
+in code, not by a setting: `ProductProfile::allow_dev_channel` (default false). The vocabulary is split: `otaChannelKnown` (stable, beta, dev) is what the
+manifest URL and the library config understand; `otaChannelValid(c, allowDev)` is what this build may select (the one-argument form keeps the production
+rule). The console, validation and the OTA runtime (`otaEffectiveChannel`) all apply it. A "dev" stored by a bench build and read by a production build
+falls back to stable for that boot with a console warning instead of failing validation, because a failed validation would put the unit into setup mode
+over a setting that is safe to replace; NVS is not rewritten so nothing is lost if the bench build is flashed back. The portal does not set the channel
+(unchanged). **Rejected:** a compile-time `EDC_ALLOW_DEV_CHANNEL` macro (the library is compiled once per product but the host tests need both flavours in
+one binary; a profile field is set by the same product code that names the product); refusing the boot on a stored dev (a bench unit reflashed with
+production firmware would lose its network until reprovisioned).
+
+## D18. `force` retries a rejected version, but only what the server offers
+esp-fleet-ota's `update(version, force)` skips only its `rejected` refusal; its public `check()` cannot force, and a check that ends in `rejected` does not
+report the version. The rule "only a version offered by the last check can be installed" is kept: a forced update runs a check itself and accepts the
+version when that check offered it normally, or ended in `rejected` and the version is a remembered one newer than the running one; the library's forced
+re-check then refuses anything but the exact manifest version. `ota check force` names the offered version when exactly one remembered version qualifies.
+A rejected version is never `update_available`, so auto-install (which never forces) cannot take it. **Rejected:** a forced check in the library
+(needs a library change; the pin is 80a45a7); letting `force` install without a check (would break the offered-version rule); guessing among several
+remembered versions (the library enforces the exact one anyway, so the console names none rather than a wrong one).
+
+## D19. The platform is pinned to an exact release
+The pioarduino `stable` download URL moved to 61.04.00, which lacks `mbedtls/sha256.h`, and every unpinned build broke without a change of its own. The
+example pins 55.03.312 and products are told to pin too (integration.md, section 1). esp-fleet-ota is pinned by full commit in `library.json`, the native
+env and the example alike, so a product that uses the same full hash gets one copy in `.pio/libdeps`.

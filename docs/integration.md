@@ -5,11 +5,12 @@ This is the whole recipe. [examples/minimal/src/main.cpp](../examples/minimal/sr
 ## 1. platformio.ini
 
 ```ini
+platform = https://github.com/pioarduino/platform-espressif32/releases/download/55.03.312/platform-espressif32.zip
 lib_deps =
     symlink://../../esp-device-core          ; or a pinned git URL
     bblanchon/ArduinoJson@^7.2.0
     knolleary/PubSubClient@^2.8
-    https://github.com/huynle/esp-fleet-ota.git#<pinned commit>
+    https://github.com/huynle/esp-fleet-ota.git#80a45a7d3cb0c281dea305f20bb149ac5272a534   ; the same commit esp-device-core pins
 lib_ldf_mode = deep+
 build_flags =
     -std=gnu++17
@@ -18,6 +19,14 @@ build_flags =
     -I ${platformio.packages_dir}/framework-arduinoespressif32/libraries/Network/src
 board_build.partitions = partitions.csv        ; two OTA slots, see examples/minimal/partitions.csv
 ```
+
+**Pin the platform** to an exact release, as above, never `.../releases/download/stable/...`: that URL moves, and the release it points to since
+61.04.00 no longer ships `mbedtls/sha256.h`, which esp-fleet-ota's verifier includes, so an unpinned product stops building without any change of its own.
+55.03.312 is the release this library and its example are built with.
+
+**Pin esp-fleet-ota to the same full commit** as esp-device-core's own `library.json` (currently `80a45a7d3cb0c281dea305f20bb149ac5272a534`). A different
+commit or a short hash makes PlatformIO install a second copy, and the two copies' sources then compete in the link. Check
+`.pio/libdeps/<env>/`: exactly one `esp-fleet-ota` directory.
 
 Without `-Wl,--wrap=esp_panic_handler` the firmware still builds and runs, but a crash is then reported from the reset reason only (no PC, no
 backtrace); see [The crash record](#the-crash-record-last_crash). Check a built firmware with `nm firmware.elf | grep __wrap_esp_panic_handler`: the symbol is
@@ -214,6 +223,46 @@ Where it is reported during that boot:
 Fill `OtaProduct` (product name, the one allowed host, your trusted public keys, self-test deadline) and `OtaRuntimeInit`, and implement the policy: an `IOtaPolicy`
 (`canUpdateNow`, what the unconfirmed image waits for), an `IOtaHost` (hold MQTT, WiFi state) and the esp-fleet-ota `IDeviceHooks` (`onBeforeUpdate`, `selfTest`).
 Then `rt.beginOta(init)`. Release signing and publishing are the esp-fleet-ota docs. A product keeps its own self-test build flag out of every normal build.
+
+### Channels: stable, beta and the opt-in dev
+
+`ota_channel` selects the manifest `https://<host>/<product>/<chip>/<channel>/manifest.json`. `stable` (the default) and `beta` are always selectable.
+`dev` (since 0.4.0) is for bench and development builds and only exists when the **product opts in at build time**:
+
+```cpp
+#if defined(MYDEVICE_BENCH_BUILD)                    // a build flag of the product's bench environment only
+deviceRegistry().profile().allow_dev_channel = true; // before rt.setup()
+#endif
+```
+
+`allow_dev_channel` is false by default, and a production build refuses `dev` everywhere: the console (`set ota_channel dev` answers "not available in this
+build"), validation (`ota_channel: must be stable or beta`), and the boot: a "dev" stored in NVS (e.g. by a bench build flashed earlier) is replaced by
+`stable` for that boot, with the console line `[config] warning: stored ota_channel 'dev' is not available in this build; using stable`; the unit boots
+normally and NVS is not rewritten until the next save. The setup portal never sets the channel. A bench build may also trust an extra dev signing key
+(esp-fleet-ota docs, D24); a production build must not.
+
+### Rejected versions and `force`
+
+esp-fleet-ota remembers a version whose installed image failed its self-test or was rolled back (at most 8). A later check that finds that version again
+answers `rejected` instead of offering it, so the device does not loop through download, reboot and rollback, and auto-install never forces. The list is in
+`ota_status` and the console `ota status` as `"rejected":["0.4.1",...]` (oldest first; the key only when the list is not empty; the status always fits 768 B).
+
+To retry such a version on purpose:
+
+- MCP: `ota_update {"version":"0.4.1","force":true}`. `force` is an optional boolean, default false, description "retry a version that previously failed
+  its self-test or rolled back on this device". The reply carries `"forced":true` when it started.
+- Console: `ota check force` names the rejected version the server offers (`rejected_offer`, when it is the only remembered version newer than the
+  running one), and `ota update <version> force` installs it.
+
+A forced update still installs only what the server offers: it runs a check first, accepts the version only when that check offered it (normally, or as
+`rejected`), and the library's own forced re-check refuses anything but the exact manifest version. `force` skips only the `rejected` refusal; every other
+check (signature, product, chip, board, channel, newer, anti-downgrade floor, host) and the product's `canUpdateNow` still apply. Replies with code `rejected`
+also carry a `hint` with this explanation.
+
+What a product changes for 0.4.0: nothing, unless it wants `dev` (set `allow_dev_channel` in its bench build) or implements the interfaces itself:
+`IOtaApi::check(bool force)` / `update(const char*, bool force)` and `IOtaEngine::update(const char*, bool force)` gained the flag, and a console host that
+should accept `force` overrides `IConsoleHost::otaCommand(sub, arg, force)` (the two-argument form still serves plain commands). An MCP client that
+validates schemas sees one new optional property on `ota_update`.
 
 ## 6. DeviceHooks
 

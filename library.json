@@ -1,6 +1,6 @@
 {
   "name": "esp-device-core",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Shared runtime for ESP32-family devices: provisioning (config registry, console, setup portal), gateway tunnel + on-device MCP server with a tool registry, MQTT telemetry over TLS, signed OTA glue, heap guards, a console log ring with a device_logs tool, and a crash record.",
   "keywords": [
     "esp32",

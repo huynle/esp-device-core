@@ -21,6 +21,7 @@ firmware, so every part has run on real hardware:
 | Signed OTA | scheduler, console and MCP tools on top of esp-fleet-ota | 0.1.0 |
 | Console log ring + `device_logs` | the last ~4 KB of console lines over MCP, polled with `since`, no secret ever stored | 0.3.0 |
 | Crash record | panic / watchdog cause, PC, registers, backtrace after the next boot: `last_crash` in platform info, console `status`, MQTT status | 0.3.0 |
+| OTA `dev` channel, rejected versions, `force` | `dev` only when the product opts in (`allow_dev_channel`); `ota_update` `force` retries a version that failed here; rejected list in `ota_status` | 0.4.0 |
 
 A product writes only what is its own: its settings, its tools, its telemetry fields and its OTA policy. See [docs/integration.md](docs/integration.md).
 
@@ -53,8 +54,9 @@ pinned), plus ArduinoJson, PubSubClient and esp-fleet-ota; see [docs/integration
 
 ## Status
 
-Version 0.3.0 (adds the console log ring with the `device_logs` tool and the crash record `last_crash`; products add `-Wl,--wrap=esp_panic_handler` to their
-build flags). 0.2.0 added the device identity and the configuration hash to the retained MQTT status. The API is what one production device needed; expect it to grow (device-info tool, remote settings tool, fleet hooks) behind the extension
+Version 0.4.0 (esp-fleet-ota 80a45a7: the `dev` OTA channel behind a build-time product opt-in, the rejected-version list in `ota_status`, and an optional
+`force` on `ota_update` / `ota update <version> force`; the example pins the PlatformIO platform to 55.03.312, and products should too). 0.3.0 added the
+console log ring with the `device_logs` tool and the crash record `last_crash` (products add `-Wl,--wrap=esp_panic_handler` to their build flags). 0.2.0 added the device identity and the configuration hash to the retained MQTT status. The API is what one production device needed; expect it to grow (device-info tool, remote settings tool, fleet hooks) behind the extension
 points listed in [docs/extension-points.md](docs/extension-points.md). No hardware has been used for this repository's tests: what needs a device is
 listed in [docs/integration.md](docs/integration.md#what-the-host-tests-cannot-show).
 

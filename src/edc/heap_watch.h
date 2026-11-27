@@ -1,4 +1,4 @@
-// Smallest free heap / largest free block seen since boot, for the day-long measurement of the heap headroom .
+// Smallest free heap / largest free block seen since boot, for the day-long measurement of the heap margin.
 // ESP.getMinFreeHeap() already tracks the minimum of TOTAL free; the largest contiguous block (what actually decides whether a TLS
 // session or an MCP reply can be allocated) has no such watermark in the platform, so the loop samples it. No Arduino headers.
 #pragma once
