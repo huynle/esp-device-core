@@ -34,7 +34,7 @@ struct CoreConfig {
     // Signed pull OTA (esp-fleet-ota). Auto-check is OFF by default.
     std::string ota_auto = OTA_DEFAULT_AUTO;          // off | check (only records availability) | install (installs when the device allows)
     uint32_t ota_interval_h = OTA_INTERVAL_H_DEFAULT; // 1..8760
-    std::string ota_channel = OTA_DEFAULT_CHANNEL;    // stable | beta
+    std::string ota_channel = OTA_DEFAULT_CHANNEL;    // stable | beta | dev (dev only when the product opts in: ProductProfile::allow_dev_channel)
     std::string setup_pin;        // 8 digits
 
     virtual ~CoreConfig() = default;
@@ -87,6 +87,9 @@ std::string effectiveMqttPrefix(const CoreConfig& c);
 // Normalises (trim/lowercase hosts and name) then checks every non-empty field, core settings first and then each registered product
 // setting's validator. Returns human readable errors, each prefixed "<field>: ". Empty list = syntactically valid.
 std::vector<std::string> validate(CoreConfig& c);
+// Boot: a stored ota_channel this build may not select (e.g. "dev" on a production build) becomes stable, so the unit still boots
+// normally. Returns the warning to print, "" when nothing changed. Does not write the store.
+std::string otaChannelBootFallback(CoreConfig& c);
 // Fields a unit still needs before it can leave setup mode.
 std::vector<std::string> missingRequired(const CoreConfig& c);
 // validate() clean AND nothing missing. Works on a copy; does not modify `c`.

@@ -171,6 +171,28 @@ void test_ota_settings_console_errors_leave_the_config_unchanged() {
     TEST_ASSERT_TRUE(has(run("set ota_channel nightly"), "stable|beta"));
     TEST_ASSERT_TRUE(has(run("set ota_interval_h 0"), "1..8760"));
 }
+void test_dev_channel_is_refused_on_a_production_build() {
+    CoreConfig before = cfg;
+    std::string r = run("set ota_channel dev");
+    TEST_ASSERT_TRUE_MESSAGE(isErr(r), r.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(has(r, "not available in this build"), r.c_str());
+    TEST_ASSERT_TRUE(cfg == before);
+    TEST_ASSERT_TRUE(has(run("set ota_channel nightly"), "stable|beta"));
+    TEST_ASSERT_FALSE(has(run("set ota_channel nightly"), "|dev"));
+    std::string h = run("help");
+    TEST_ASSERT_TRUE(has(h, "ota_channel stable|beta)"));
+    TEST_ASSERT_FALSE(has(h, "stable|beta|dev"));
+}
+void test_dev_channel_is_settable_when_the_product_opts_in() {
+    deviceRegistry().profile().allow_dev_channel = true;
+    std::string r = run("set ota_channel DEV");
+    TEST_ASSERT_FALSE_MESSAGE(isErr(r), r.c_str());
+    TEST_ASSERT_EQUAL_STRING("dev", cfg.ota_channel.c_str());
+    TEST_ASSERT_FALSE(isErr(run("save")));
+    TEST_ASSERT_EQUAL_STRING("dev", store.data.ota_channel.c_str());
+    TEST_ASSERT_TRUE(has(run("set ota_channel nightly"), "stable|beta|dev"));
+    TEST_ASSERT_TRUE(has(run("help"), "stable|beta|dev"));
+}
 void test_ota_settings_are_saved_and_not_secret() {
     run("set ota_auto check"); run("set ota_interval_h 12"); run("set ota_channel beta");
     TEST_ASSERT_FALSE(isErr(run("save")));
@@ -474,6 +496,8 @@ int main() {
     RUN_TEST(test_redact_for_log);
     RUN_TEST(test_ota_settings_console_errors_leave_the_config_unchanged);
     RUN_TEST(test_ota_settings_are_saved_and_not_secret);
+    RUN_TEST(test_dev_channel_is_refused_on_a_production_build);
+    RUN_TEST(test_dev_channel_is_settable_when_the_product_opts_in);
     RUN_TEST(test_ota_command_passes_status_check_and_exact_update_to_the_host);
     RUN_TEST(test_ota_command_rejects_missing_or_extra_arguments_before_the_host_is_asked);
     RUN_TEST(test_ota_command_without_a_service_says_so);

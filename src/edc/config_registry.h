@@ -72,6 +72,9 @@ struct ProductProfile {
     const IPortalExtension* portal = nullptr;
     std::vector<ConsoleCommandDef> commands;
     std::string ota_update_note = "the device may refuse, e.g. while busy";   // console help: what `ota update` may be refused for
+    // Build-time opt-in for the `dev` OTA channel (bench / development builds). false (production): `dev` is refused by the console and
+    // validation, and a stored "dev" falls back to stable at boot with a console warning. Set it in code, never from a setting.
+    bool allow_dev_channel = false;
 };
 
 class ConfigRegistry {

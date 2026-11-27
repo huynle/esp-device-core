@@ -334,6 +334,27 @@ void test_empty_secret_fields_keep_the_existing_values_and_the_form_cannot_touch
     TEST_ASSERT_EQUAL_STRING("off", live.ota_auto.c_str());
     TEST_ASSERT_EQUAL_STRING("stable", live.ota_channel.c_str());
 }
+// The portal never sets the channel (it is a console setting); a save keeps what the build allows.
+void test_the_portal_cannot_select_dev_and_a_dev_build_keeps_its_dev_channel() {
+    HttpResponse r = portal->handle(post("/save", "gateway_host=gw3.example.org&ota_channel=dev"), 0);
+    TEST_ASSERT_EQUAL(200, r.status);
+    TEST_ASSERT_EQUAL_STRING("stable", live.ota_channel.c_str());
+
+    CoreConfig c = configured();                    // production build, a "dev" somehow in the live config: refused, nothing saved
+    c.ota_channel = "dev";
+    fresh(c);
+    int saves = store.saves;
+    r = portal->handle(post("/save", "gateway_host=gw4.example.org"), 0);
+    TEST_ASSERT_EQUAL(400, r.status);
+    TEST_ASSERT_TRUE(has(r.body, "ota_channel"));
+    TEST_ASSERT_EQUAL(saves, store.saves);
+
+    deviceRegistry().profile().allow_dev_channel = true;   // a bench build: the same save goes through and keeps dev
+    fresh(c);
+    r = portal->handle(post("/save", "gateway_host=gw4.example.org"), 0);
+    TEST_ASSERT_EQUAL(200, r.status);
+    TEST_ASSERT_EQUAL_STRING("dev", live.ota_channel.c_str());
+}
 void test_a_failed_validation_is_400_lists_the_errors_and_saves_nothing() {
     CoreConfig before = live;
     HttpResponse r = portal->handle(post("/save", "gateway_host=http%3A%2F%2Fbad&gateway_port=99999&mqtt_port=x"), 0);
@@ -427,5 +448,6 @@ int main() {
     RUN_TEST(test_a_write_failure_is_a_500_and_leaves_the_live_config);
     RUN_TEST(test_saves_are_rate_limited_to_one_per_two_seconds_and_failed_attempts_count);
     RUN_TEST(test_status_is_the_masked_registry_document);
+    RUN_TEST(test_the_portal_cannot_select_dev_and_a_dev_build_keeps_its_dev_channel);
     return UNITY_END();
 }

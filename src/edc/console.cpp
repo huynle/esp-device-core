@@ -110,7 +110,7 @@ std::string helpText() {
     if (prod.size() > 2) h += prod + "ota_auto ota_interval_h ota_channel\n";
     else h += "  ota_auto ota_interval_h ota_channel\n";
     h +=
-        "  (ota_auto off|check|install: automatic update checks, OFF by default; check only records that an update exists. ota_interval_h 1..8760. ota_channel stable|beta)\n"
+        "  (ota_auto off|check|install: automatic update checks, OFF by default; check only records that an update exists. ota_interval_h 1..8760. ota_channel " + std::string(otaChannelChoices(reg.profile().allow_dev_channel)) + ")\n"
         "Changes are kept in RAM until 'save'; 'reboot' applies them.";
     return h;
 }
@@ -262,7 +262,9 @@ std::string Console::handle(const std::string& line) {
             m = [=](CoreConfig& c) { c.ota_interval_h = n; };
         } else if (key == "ota_channel") {
             const std::string w = lower(v);
-            if (!otaChannelValid(w.c_str())) return "error: ota_channel must be stable|beta";
+            const bool allowDev = deviceRegistry().profile().allow_dev_channel;
+            if (w == "dev" && !allowDev) return "error: ota_channel dev is not available in this build (production firmware); use stable|beta";
+            if (!otaChannelValid(w.c_str(), allowDev)) return std::string("error: ota_channel must be ") + otaChannelChoices(allowDev);
             m = [=](CoreConfig& c) { c.ota_channel = w; };
         } else {   // a product setting, parsed by its declared type and range
             std::string canon;

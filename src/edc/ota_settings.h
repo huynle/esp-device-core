@@ -26,5 +26,17 @@ inline const char* otaAutoName(OtaAutoMode m) {
         default: return "off";
     }
 }
-inline bool otaChannelValid(const char* c) { return c && (!strcmp(c, "stable") || !strcmp(c, "beta")); }
+// Channels. `dev` is a known channel (manifest URL, library config) but a device may select it only when its PRODUCT opts in at build
+// time (ProductProfile::allow_dev_channel); a production build refuses it everywhere and falls back to stable at boot.
+inline bool otaChannelKnown(const char* c) { return c && (!strcmp(c, "stable") || !strcmp(c, "beta") || !strcmp(c, "dev")); }
+// May this build select `c`? The one-argument form is the production rule: stable | beta.
+inline bool otaChannelValid(const char* c, bool allowDev = false) {
+    return c && (!strcmp(c, "stable") || !strcmp(c, "beta") || (allowDev && !strcmp(c, "dev")));
+}
+// The channel the device really uses: `c` when this build may select it, else stable.
+inline const char* otaEffectiveChannel(const char* c, bool allowDev) {
+    if (!otaChannelValid(c, allowDev)) return OTA_DEFAULT_CHANNEL;
+    return !strcmp(c, "beta") ? "beta" : (!strcmp(c, "dev") ? "dev" : "stable");
+}
+inline const char* otaChannelChoices(bool allowDev) { return allowDev ? "stable|beta|dev" : "stable|beta"; }
 inline bool otaIntervalHoursValid(uint32_t h) { return h >= 1 && h <= OTA_INTERVAL_H_MAX; }

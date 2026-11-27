@@ -257,7 +257,68 @@ void test_ota_settings_are_validated() {
     for (uint32_t bad : {0u, 8761u, 4000000000u}) { c.ota_interval_h = bad; TEST_ASSERT_TRUE_MESSAGE(errFor(errs(c), "ota_interval_h"), std::to_string(bad).c_str()); }
     c.ota_interval_h = 24;
     for (const char* ok : {"stable", "beta"}) { c.ota_channel = ok; TEST_ASSERT_FALSE_MESSAGE(errFor(errs(c), "ota_channel"), ok); }
-    for (const char* bad : {"", "Stable", "nightly", "stable/", "../beta", "beta "}) { c.ota_channel = bad; TEST_ASSERT_TRUE_MESSAGE(errFor(errs(c), "ota_channel"), bad); }
+    for (const char* bad : {"", "Stable", "nightly", "stable/", "../beta", "beta ", "dev", "Dev", "dev "}) { c.ota_channel = bad; TEST_ASSERT_TRUE_MESSAGE(errFor(errs(c), "ota_channel"), bad); }
+}
+// A production build (the default) never accepts the dev channel; a product that opts in at build time does.
+void test_dev_channel_is_refused_unless_the_product_opts_in() {
+    TEST_ASSERT_FALSE(deviceRegistry().profile().allow_dev_channel);           // default: production
+    CoreConfig c = good();
+    c.ota_channel = "dev";
+    std::vector<std::string> e = errs(c);
+    TEST_ASSERT_TRUE(errFor(e, "ota_channel"));
+    bool said = false;
+    for (auto& s : e) if (s == "ota_channel: must be stable or beta") said = true;
+    TEST_ASSERT_TRUE_MESSAGE(said, "production lists only stable and beta");
+    TEST_ASSERT_FALSE(isComplete(c));
+
+    deviceRegistry().profile().allow_dev_channel = true;                        // a bench build
+    for (const char* ok : {"stable", "beta", "dev"}) { c.ota_channel = ok; TEST_ASSERT_FALSE_MESSAGE(errFor(errs(c), "ota_channel"), ok); }
+    for (const char* bad : {"", "Dev", "dev ", "dev/", "nightly"}) { c.ota_channel = bad; TEST_ASSERT_TRUE_MESSAGE(errFor(errs(c), "ota_channel"), bad); }
+    c.ota_channel = "nightly";
+    bool said3 = false;
+    for (auto& s : errs(c)) if (s == "ota_channel: must be stable, beta or dev") said3 = true;
+    TEST_ASSERT_TRUE(said3);
+    c.ota_channel = "dev";
+    TEST_ASSERT_TRUE(isComplete(c));
+}
+void test_channel_vocabulary_known_versus_allowed() {
+    for (const char* k : {"stable", "beta", "dev"}) TEST_ASSERT_TRUE_MESSAGE(otaChannelKnown(k), k);
+    for (const char* k : {"", "Dev", "nightly", "dev/", "../dev"}) TEST_ASSERT_FALSE_MESSAGE(otaChannelKnown(k), k);
+    TEST_ASSERT_FALSE(otaChannelKnown(nullptr));
+    TEST_ASSERT_TRUE(otaChannelValid("beta"));
+    TEST_ASSERT_FALSE(otaChannelValid("dev"));                                  // the one-argument form is the production rule
+    TEST_ASSERT_FALSE(otaChannelValid("dev", false));
+    TEST_ASSERT_TRUE(otaChannelValid("dev", true));
+    TEST_ASSERT_FALSE(otaChannelValid("nightly", true));
+    TEST_ASSERT_EQUAL_STRING("stable", otaEffectiveChannel("dev", false));
+    TEST_ASSERT_EQUAL_STRING("dev", otaEffectiveChannel("dev", true));
+    TEST_ASSERT_EQUAL_STRING("beta", otaEffectiveChannel("beta", false));
+    TEST_ASSERT_EQUAL_STRING("stable", otaEffectiveChannel("nightly", true));
+    TEST_ASSERT_EQUAL_STRING("stable", otaEffectiveChannel(nullptr, true));
+}
+// A stored "dev" read by a production build: the boot falls back to stable with a warning instead of failing (setup mode).
+void test_boot_fallback_turns_a_disallowed_channel_into_stable_with_a_warning() {
+    CoreConfig c = good();
+    c.ota_channel = "dev";
+    std::string w = otaChannelBootFallback(c);
+    TEST_ASSERT_EQUAL_STRING("stable", c.ota_channel.c_str());
+    TEST_ASSERT_TRUE(w.find("dev") != std::string::npos);
+    TEST_ASSERT_TRUE(w.find("stable") != std::string::npos);
+    TEST_ASSERT_TRUE(isComplete(c));
+
+    c.ota_channel = "beta";                                                     // allowed: untouched, no warning
+    TEST_ASSERT_EQUAL_STRING("", otaChannelBootFallback(c).c_str());
+    TEST_ASSERT_EQUAL_STRING("beta", c.ota_channel.c_str());
+
+    c.ota_channel = "bad\x01chan";                                             // anything else unusable: stable too, printable warning
+    w = otaChannelBootFallback(c);
+    TEST_ASSERT_EQUAL_STRING("stable", c.ota_channel.c_str());
+    TEST_ASSERT_TRUE(w.find('\x01') == std::string::npos);
+
+    deviceRegistry().profile().allow_dev_channel = true;                        // a bench build keeps its dev channel
+    c.ota_channel = "dev";
+    TEST_ASSERT_EQUAL_STRING("", otaChannelBootFallback(c).c_str());
+    TEST_ASSERT_EQUAL_STRING("dev", c.ota_channel.c_str());
 }
 void test_ota_settings_take_part_in_equality_and_never_make_a_config_incomplete() {
     CoreConfig a = good(), b = good();
@@ -297,6 +358,9 @@ int main() {
     RUN_TEST(test_mem_store_roundtrip_and_erase);
     RUN_TEST(test_mask_secret);
     RUN_TEST(test_ota_settings_are_validated);
+    RUN_TEST(test_dev_channel_is_refused_unless_the_product_opts_in);
+    RUN_TEST(test_channel_vocabulary_known_versus_allowed);
+    RUN_TEST(test_boot_fallback_turns_a_disallowed_channel_into_stable_with_a_warning);
     RUN_TEST(test_ota_settings_take_part_in_equality_and_never_make_a_config_incomplete);
     return UNITY_END();
 }

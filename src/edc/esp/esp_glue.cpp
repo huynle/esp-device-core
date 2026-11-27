@@ -159,6 +159,10 @@ static bool pinOk(const std::string& p) {
 bool edcLoadOrCreateConfig(CoreConfig& c, IConfigStore& store, const std::function<void(CoreConfig&)>& seedFirstBoot) {
     WiFi.mode(WIFI_STA);                                      // RF on => esp_random() is a true RNG
     const bool found = store.load(c);
+    if (found) {
+        const std::string warn = otaChannelBootFallback(c);   // e.g. "dev" stored by a bench build, read by a production build
+        if (!warn.empty()) edcLog().printf("[config] %s\n", warn.c_str());
+    }
     if (!found) {
         initCoreDefaults(c, edcMacSuffix(), setupPinFromRandom(esp_random()));
         if (seedFirstBoot) seedFirstBoot(c);

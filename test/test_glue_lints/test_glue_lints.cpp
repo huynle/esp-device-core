@@ -91,6 +91,18 @@ void test_ota_checks_and_updates_go_only_through_the_service() {
     }
     TEST_ASSERT_TRUE(has(glue("device_runtime.cpp"), "ota_.tick(now)"));
 }
+// A production build never fetches the dev channel, whatever is stored: the boot falls back (with a warning) and the runtime builds
+// the manifest URL from the channel the build allows.
+void test_the_boot_and_the_ota_runtime_apply_the_dev_channel_opt_in() {
+    const std::string g = glue("esp_glue.cpp");
+    const size_t load = g.find("store.load(c)");
+    const size_t fb = g.find("otaChannelBootFallback(c)", load);
+    TEST_ASSERT_TRUE_MESSAGE(load != std::string::npos && fb != std::string::npos, "the loaded config goes through the fallback");
+    TEST_ASSERT_TRUE_MESSAGE(g.find("edcLog()", fb) != std::string::npos, "the fallback is reported on the console");
+    const std::string o = glue("ota_runtime.cpp");
+    TEST_ASSERT_TRUE(has(o, "otaEffectiveChannel(in.cfg->ota_channel.c_str(), deviceRegistry().profile().allow_dev_channel)"));
+    TEST_ASSERT_FALSE_MESSAGE(has(o, "in.cfg->ota_channel.c_str(), manifestUrl_"), "never the raw stored channel");
+}
 void test_the_rollback_override_of_the_ota_library_is_not_redefined_here() {
     for (const auto& f : filesIn("src/edc")) TEST_ASSERT_FALSE_MESSAGE(has(readFile(f), "verifyRollbackLater"), f.c_str());
     for (const auto& f : filesIn("src/edc/esp")) TEST_ASSERT_FALSE_MESSAGE(has(readFile(f), "verifyRollbackLater"), f.c_str());
@@ -291,6 +303,7 @@ int main() {
     RUN_TEST(test_the_crash_record_lives_in_rtc_noinit_and_the_hook_is_armed_first_in_setup);
     RUN_TEST(test_the_example_links_the_panic_hook);
     RUN_TEST(test_no_private_or_product_specific_names_in_the_library);
+    RUN_TEST(test_the_boot_and_the_ota_runtime_apply_the_dev_channel_opt_in);
     RUN_TEST(test_the_status_publish_adds_the_identity_inside_one_packet);
     RUN_TEST(test_the_runtime_gives_mqtt_the_identity_before_the_product_builds);
     RUN_TEST(test_the_platform_reads_the_station_mac_and_the_chip);

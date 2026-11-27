@@ -174,12 +174,20 @@ std::vector<std::string> validate(CoreConfig& c) {
     OtaAutoMode am;
     if (!parseOtaAuto(c.ota_auto.c_str(), am)) add(e, "ota_auto", "must be off, check or install");
     if (!otaIntervalHoursValid(c.ota_interval_h)) add(e, "ota_interval_h", "must be 1.." + num(OTA_INTERVAL_H_MAX) + " hours");
-    if (!otaChannelValid(c.ota_channel.c_str())) add(e, "ota_channel", "must be stable or beta");
+    const bool allowDev = deviceRegistry().profile().allow_dev_channel;
+    if (!otaChannelValid(c.ota_channel.c_str(), allowDev)) add(e, "ota_channel", allowDev ? "must be stable, beta or dev" : "must be stable or beta");
 
     bool pinOk = c.setup_pin.size() == 8;
     for (unsigned char ch : c.setup_pin) if (ch < '0' || ch > '9') pinOk = false;
     if (!pinOk) add(e, "setup_pin", "must be exactly 8 digits");
     return e;
+}
+
+std::string otaChannelBootFallback(CoreConfig& c) {
+    if (otaChannelValid(c.ota_channel.c_str(), deviceRegistry().profile().allow_dev_channel)) return "";
+    std::string shown = cleanText(c.ota_channel.substr(0, 16));
+    c.ota_channel = OTA_DEFAULT_CHANNEL;
+    return "warning: stored ota_channel '" + shown + "' is not available in this build; using " OTA_DEFAULT_CHANNEL;
 }
 
 std::vector<std::string> missingRequired(const CoreConfig& c) {
