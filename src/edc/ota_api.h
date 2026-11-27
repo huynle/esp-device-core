@@ -2,6 +2,7 @@
 // test without the library). OtaService implements it. No Arduino headers.
 #pragma once
 #include <cstddef>
+#include <cstring>
 
 struct OtaCallResult {
     bool ok = false;
@@ -9,7 +10,17 @@ struct OtaCallResult {
     bool update_available = false;
     char available[34] = {0};
     char detail[64] = {0};
+    bool forced = false;              // update: queued with force (the library skips only the `rejected` refusal)
+    char rejected_offer[34] = {0};    // forced check: the version the server offers that this device rejected before ("" if unknown)
 };
+
+// User-facing text for a reason code; "" when the code needs no explanation.
+inline const char* otaReasonText(const char* code) {
+    if (code && !strcmp(code, "rejected"))
+        return "this version failed its self-test or rolled back on this device before, so it is not installed again; "
+               "to retry it on purpose use ota_update with force: true (console: ota update <version> force)";
+    return "";
+}
 
 struct OtaOverview {
     char version[24] = {0};
@@ -22,8 +33,12 @@ struct OtaOverview {
 class IOtaApi {
 public:
     virtual ~IOtaApi() = default;
-    virtual OtaCallResult check() = 0;                    // fetch + verify the manifest; never installs
-    virtual OtaCallResult update(const char* version) = 0; // exact available version required; returns at once, the download runs in tick()
+    // Fetch + verify the manifest; never installs. `force`: when the offer is a version this device rejected before, also name it
+    // (rejected_offer); it is still not available and never auto-installed.
+    virtual OtaCallResult check(bool force = false) = 0;
+    // Exact available version required; returns at once, the download runs in tick(). `force`: runs a check first and also accepts
+    // the offered version when this device rejected it before (every other check still applies).
+    virtual OtaCallResult update(const char* version, bool force = false) = 0;
     virtual size_t statusJson(char* out, size_t cap) const = 0;   // 0 when it does not fit
     virtual OtaOverview overview() const = 0;
 };

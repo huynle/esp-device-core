@@ -69,7 +69,8 @@ public:
     void requestReboot() override { rebootAtMs_ = nowMs() + 300; }
     void requestPortal() override { portalRequest_ = true; }
     void requestFactoryReset() override { factoryReset_ = true; }
-    std::string otaCommand(const std::string& sub, const std::string& arg) override;
+    std::string otaCommand(const std::string& sub, const std::string& arg) override { return otaCommand(sub, arg, false); }
+    std::string otaCommand(const std::string& sub, const std::string& arg, bool force) override;
 
 private:
     uint64_t nowMs() const { return (uint64_t)(esp_timer_get_time() / 1000); }

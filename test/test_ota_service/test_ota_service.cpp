@@ -381,6 +381,191 @@ void test_a_long_interval_does_not_overflow_32_bit_milliseconds() {
     TEST_ASSERT_EQUAL(1, r.eng.count("check"));
 }
 
+// ================================================================ dev channel: a known channel for the URL and the library config
+void test_manifest_url_and_library_config_know_the_dev_channel() {
+    static const char* const hosts[] = {"fw.example.org"};
+    OtaProduct p; p.product = "lamp"; p.host = "fw.example.org";
+    TEST_ASSERT_EQUAL_STRING("https://fw.example.org/lamp/esp32c3/dev/manifest.json", otaManifestUrl(p, "esp32c3", "dev").c_str());
+    TEST_ASSERT_EQUAL_STRING("https://fw.example.org/lamp/esp32s3/beta/manifest.json", otaManifestUrl(p, "esp32s3", "beta").c_str());
+    TEST_ASSERT_EQUAL_STRING("", otaManifestUrl(p, "esp32c3", "nightly").c_str());
+    TEST_ASSERT_EQUAL_STRING("", otaManifestUrl(p, "esp32c3", "Dev").c_str());
+    char url[128];
+    fota::OtaConfig c = otaBuildConfig(p, hosts, "esp32c3", "dev", url, sizeof url);
+    TEST_ASSERT_EQUAL_STRING("dev", c.channel);
+    TEST_ASSERT_EQUAL_STRING("https://fw.example.org/lamp/esp32c3/dev/manifest.json", c.manifest_url);
+    c = otaBuildConfig(p, hosts, "esp32c3", "nightly", url, sizeof url);
+    TEST_ASSERT_EQUAL_STRING("stable", c.channel);
+    TEST_ASSERT_EQUAL_STRING("", c.manifest_url);
+    Rig r(false, "dev");
+    JsonDocument d; JsonObject o = parse(d, statusOf(r));
+    TEST_ASSERT_EQUAL_STRING("dev", o["channel"].as<const char*>());
+}
+
+// ================================================================ rejected versions and the force flag
+static void reject(Rig& r, const char* v) { TEST_ASSERT_TRUE(r.eng.rejected.add(v)); }
+
+void test_status_json_lists_the_rejected_versions_only_when_there_are_some() {
+    Rig r;
+    TEST_ASSERT_FALSE(has(statusOf(r), "rejected"));
+    reject(r, "0.4.1"); reject(r, "0.4.2-rc.1");
+    JsonDocument d; JsonObject o = parse(d, statusOf(r));
+    TEST_ASSERT_EQUAL(2, (int)o["rejected"].size());
+    TEST_ASSERT_EQUAL_STRING("0.4.1", o["rejected"][0].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("0.4.2-rc.1", o["rejected"][1].as<const char*>());
+}
+void test_status_json_with_a_full_rejected_list_fits_768_bytes() {
+    Rig r(false, "stable");
+    r.svc.setAuto(OtaAutoMode::Install, OTA_INTERVAL_H_MAX);
+    for (int i = 0; i < 8; i++) reject(r, ("1.0." + std::to_string(i) + "-rc.aaaaaaaaaaaaaaaaaaaa").c_str());
+    r.eng.last.kind = fota::ResultKind::rolled_back; r.eng.last.reason = fota::Reason::self_test_timeout;
+    strcpy(r.eng.last.version, "1.0.7-rc.aaaaaaaaaaaaaaaaaaaa");
+    r.eng.state = fota::State::pending_verify;
+    r.eng.progress = 4000000000u; r.eng.total = 4000000000u;
+    r.dev.tunnel = false;
+    r.svc.tick(1);
+    char b[768];
+    size_t n = r.svc.statusJson(b, sizeof b);
+    TEST_ASSERT_TRUE_MESSAGE(n > 0, "the documented 768 B buffer always holds the status");
+    JsonDocument d; JsonObject o = parse(d, std::string(b, n));
+    TEST_ASSERT_EQUAL(8, (int)o["rejected"].size());
+}
+void test_a_rejected_offer_is_never_available_and_never_auto_installed() {
+    Rig r;
+    reject(r, "0.4.1");
+    OtaCallResult c = r.svc.check();
+    TEST_ASSERT_FALSE(c.ok);
+    TEST_ASSERT_FALSE(c.update_available);
+    TEST_ASSERT_EQUAL_STRING("rejected", c.code);
+    TEST_ASSERT_EQUAL_STRING("", c.available);
+    TEST_ASSERT_TRUE(strlen(c.detail) > 0);                       // the user-facing text
+    r.svc.setAuto(OtaAutoMode::Install, 1);
+    r.svc.begin(0);
+    r.svc.tick(H);
+    r.svc.tick(2 * H);
+    TEST_ASSERT_EQUAL(3, r.eng.count("check"));
+    TEST_ASSERT_EQUAL_MESSAGE(0, r.eng.count("update"), "auto-install never forces");
+}
+void test_a_forced_check_names_the_rejected_version_the_server_offers_but_does_not_make_it_available() {
+    Rig r;
+    reject(r, "0.3.9");                                           // older than the running 0.4.0: cannot be what is offered
+    reject(r, "0.4.1");
+    OtaCallResult c = r.svc.check(true);
+    TEST_ASSERT_FALSE(c.ok);
+    TEST_ASSERT_FALSE(c.update_available);
+    TEST_ASSERT_EQUAL_STRING("rejected", c.code);
+    TEST_ASSERT_EQUAL_STRING("0.4.1", c.rejected_offer);
+    TEST_ASSERT_EQUAL(0, r.eng.count("update"));
+    reject(r, "0.4.2");                                           // two candidates: no guess
+    c = r.svc.check(true);
+    TEST_ASSERT_EQUAL_STRING("", c.rejected_offer);
+    OtaCallResult plain = r.svc.check();
+    TEST_ASSERT_EQUAL_STRING("", plain.rejected_offer);
+}
+void test_update_of_a_rejected_version_without_force_says_rejected() {
+    Rig r;
+    reject(r, "0.4.1");
+    r.svc.check();
+    OtaCallResult u = r.svc.update("0.4.1");
+    TEST_ASSERT_FALSE(u.ok);
+    TEST_ASSERT_EQUAL_STRING("rejected", u.code);
+    TEST_ASSERT_TRUE(has(u.detail, "force"));
+    r.svc.tick(10);
+    TEST_ASSERT_EQUAL(0, r.eng.count("update"));
+}
+void test_forced_update_runs_a_forced_check_and_installs_only_the_offered_rejected_version() {
+    Rig r;
+    reject(r, "0.4.1");
+    r.eng.calls.clear();
+    OtaCallResult bad = r.svc.update("0.4.2", true);              // not what the server offers
+    TEST_ASSERT_FALSE(bad.ok);
+    TEST_ASSERT_EQUAL_STRING("version_mismatch", bad.code);
+    TEST_ASSERT_EQUAL(1, r.eng.count("check"));
+    OtaCallResult old = r.svc.update("0.3.9", true);
+    TEST_ASSERT_EQUAL_STRING("version_mismatch", old.code);
+    r.svc.tick(10);
+    TEST_ASSERT_EQUAL(0, r.eng.count("update"));
+
+    OtaCallResult u = r.svc.update("0.4.1", true);
+    TEST_ASSERT_TRUE_MESSAGE(u.ok, u.code);
+    TEST_ASSERT_EQUAL_STRING("started", u.code);
+    TEST_ASSERT_TRUE(u.forced);
+    TEST_ASSERT_EQUAL_MESSAGE(0, r.eng.count("update"), "still queued: the download starts in tick()");
+    r.svc.tick(20);
+    TEST_ASSERT_EQUAL(1, r.eng.count("update"));
+    TEST_ASSERT_EQUAL_STRING("0.4.1", r.eng.lastUpdateVersion.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(r.eng.lastUpdateForce, "the library is asked to skip only the rejected refusal");
+    TEST_ASSERT_TRUE(r.eng.state == fota::State::downloading);
+}
+void test_forced_update_still_obeys_the_check_the_device_and_busy() {
+    {
+        Rig r;
+        r.eng.checkResult = fota::Reason::signature_invalid;      // force never bypasses another check
+        OtaCallResult u = r.svc.update("0.4.1", true);
+        TEST_ASSERT_FALSE(u.ok);
+        TEST_ASSERT_EQUAL_STRING("signature_invalid", u.code);
+        r.svc.tick(10);
+        TEST_ASSERT_EQUAL(0, r.eng.count("update"));
+    }
+    {
+        Rig r;
+        reject(r, "0.4.1");
+        r.dev.out = true;
+        OtaCallResult u = r.svc.update("0.4.1", true);
+        TEST_ASSERT_EQUAL_STRING("device_refused", u.code);
+        TEST_ASSERT_EQUAL_STRING("output_on", u.detail);
+    }
+    {
+        Rig r;                                                    // a normal offer: force is harmless and installs it
+        OtaCallResult u = r.svc.update("0.4.1", true);
+        TEST_ASSERT_TRUE(u.ok);
+        r.svc.tick(10);
+        TEST_ASSERT_EQUAL(1, r.eng.count("update"));
+    }
+    {
+        Rig r;
+        r.eng.state = fota::State::downloading;
+        TEST_ASSERT_EQUAL_STRING("busy", r.svc.update("0.4.1", true).code);
+        TEST_ASSERT_EQUAL(0, r.eng.count("check"));
+    }
+    {
+        Rig r;
+        TEST_ASSERT_EQUAL_STRING("version_required", r.svc.update("", true).code);
+        TEST_ASSERT_EQUAL(0, r.eng.count("check"));
+    }
+}
+void test_a_normal_update_after_a_forced_one_is_not_forced() {
+    Rig r;
+    r.svc.check();
+    TEST_ASSERT_TRUE(r.svc.update("0.4.1").ok);
+    r.svc.tick(10);
+    TEST_ASSERT_FALSE(r.eng.lastUpdateForce);
+}
+void test_reason_text_for_rejected() {
+    TEST_ASSERT_TRUE(has(otaReasonText("rejected"), "self-test"));
+    TEST_ASSERT_TRUE(has(otaReasonText("rejected"), "force"));
+    TEST_ASSERT_EQUAL_STRING("", otaReasonText("not_newer"));
+    TEST_ASSERT_EQUAL_STRING("", otaReasonText(nullptr));
+}
+void test_console_check_force_and_update_force() {
+    Rig r;
+    reject(r, "0.4.1");
+    char out[768];
+    otaConsoleCommand(&r.svc, "check", "", out, sizeof out);
+    TEST_ASSERT_TRUE_MESSAGE(has(out, "\"code\":\"rejected\""), out);
+    TEST_ASSERT_TRUE_MESSAGE(has(out, "\"hint\":"), out);
+    TEST_ASSERT_FALSE(has(out, "rejected_offer"));
+    otaConsoleCommand(&r.svc, "check", "", out, sizeof out, true);
+    TEST_ASSERT_TRUE_MESSAGE(has(out, "\"rejected_offer\":\"0.4.1\""), out);
+    JsonDocument d; parse(d, out);
+    otaConsoleCommand(&r.svc, "update", "0.4.1", out, sizeof out);
+    TEST_ASSERT_TRUE_MESSAGE(has(out, "\"code\":\"rejected\""), out);
+    otaConsoleCommand(&r.svc, "update", "0.4.1", out, sizeof out, true);
+    TEST_ASSERT_TRUE_MESSAGE(has(out, "started"), out);
+    TEST_ASSERT_TRUE_MESSAGE(has(out, "\"forced\":true"), out);
+    JsonDocument e; parse(e, out);
+    otaConsoleCommand(&r.svc, "status", "", out, sizeof out);
+    TEST_ASSERT_TRUE_MESSAGE(has(out, "\"rejected\":[\"0.4.1\"]"), out);
+}
 void test_console_ota_commands() {
     Rig r;
     char out[400];
@@ -403,7 +588,7 @@ void test_console_ota_commands() {
     TEST_ASSERT_TRUE(has(out, "not available"));
 }
 void test_status_line_suffix_is_brief_and_empty_when_idle() {
-    fota::OtaStatus s{TEST_FW_VERSION, "app0", fota::State::idle, fota::LastResult(), "", fota::Reason::none, 0, 0, false, 0};
+    fota::OtaStatus s{TEST_FW_VERSION, "app0", fota::State::idle, fota::LastResult(), "", fota::Reason::none, 0, 0, false, 0, nullptr};
     char b[64];
     TEST_ASSERT_EQUAL(0, (int)otaStatusSuffix(s, b, sizeof b));
     TEST_ASSERT_EQUAL_STRING("", b);
@@ -428,6 +613,17 @@ int main() {
     UNITY_BEGIN();
     RUN_TEST(test_auto_mode_parse_and_names);
     RUN_TEST(test_channel_validation_only_stable_and_beta);
+    RUN_TEST(test_manifest_url_and_library_config_know_the_dev_channel);
+    RUN_TEST(test_status_json_lists_the_rejected_versions_only_when_there_are_some);
+    RUN_TEST(test_status_json_with_a_full_rejected_list_fits_768_bytes);
+    RUN_TEST(test_a_rejected_offer_is_never_available_and_never_auto_installed);
+    RUN_TEST(test_a_forced_check_names_the_rejected_version_the_server_offers_but_does_not_make_it_available);
+    RUN_TEST(test_update_of_a_rejected_version_without_force_says_rejected);
+    RUN_TEST(test_forced_update_runs_a_forced_check_and_installs_only_the_offered_rejected_version);
+    RUN_TEST(test_forced_update_still_obeys_the_check_the_device_and_busy);
+    RUN_TEST(test_a_normal_update_after_a_forced_one_is_not_forced);
+    RUN_TEST(test_reason_text_for_rejected);
+    RUN_TEST(test_console_check_force_and_update_force);
     RUN_TEST(test_interval_hours_range);
     RUN_TEST(test_status_json_has_the_documented_keys);
     RUN_TEST(test_status_json_after_a_check_and_during_a_download);

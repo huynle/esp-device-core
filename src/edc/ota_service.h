@@ -47,7 +47,7 @@ public:
     virtual void begin() = 0;
     virtual void loop() = 0;
     virtual fota::Reason check() = 0;
-    virtual fota::Reason update(const char* version) = 0;
+    virtual fota::Reason update(const char* version, bool force) = 0;   // force: FleetOta::update(version, true)
     virtual fota::OtaStatus status() const = 0;
     virtual fota::State currentState() const = 0;
 };
@@ -58,7 +58,7 @@ public:
     void begin() override { ota_.begin(); }
     void loop() override { ota_.loop(); }
     fota::Reason check() override { return ota_.check(); }
-    fota::Reason update(const char* v) override { return ota_.update(v); }
+    fota::Reason update(const char* v, bool force) override { return ota_.update(v, force); }
     fota::OtaStatus status() const override { return ota_.status(); }
     fota::State currentState() const override { return ota_.state(); }
 private:
@@ -71,8 +71,8 @@ public:
     OtaService(IOtaEngine& eng, IOtaHost& host, IOtaPolicy& policy, const char* channel);
     void begin(uint64_t nowMs);
     void tick(uint64_t nowMs);                 // from the main loop, often
-    OtaCallResult check() override;
-    OtaCallResult update(const char* version) override;   // queues; the download starts in tick()
+    OtaCallResult check(bool force = false) override;
+    OtaCallResult update(const char* version, bool force = false) override;   // queues; the download starts in tick()
     void setAuto(OtaAutoMode m, uint32_t intervalHours);
     OtaAutoMode autoMode() const { return mode_; }
     uint32_t autoIntervalHours() const { return hours_; }
@@ -80,7 +80,7 @@ public:
     OtaOverview overview() const override;
     const char* lastUpdateReason() const { return lastReason_; }
 private:
-    void startUpdate(const char* version);
+    void startUpdate(const char* version, bool force);
     void autoStep();
     IOtaEngine& eng_;
     IOtaHost& host_;
@@ -89,10 +89,11 @@ private:
     OtaAutoMode mode_ = OtaAutoMode::Off;
     uint32_t hours_ = OTA_INTERVAL_H_DEFAULT;
     uint64_t nextAuto_ = 0, now_ = 0;
-    bool queued_ = false, held_ = false;
+    bool queued_ = false, held_ = false, queuedForce_ = false;
     char queuedVersion_[34] = {0};
     const char* lastReason_ = "none";
 };
 
-size_t otaConsoleCommand(OtaService* svc, const char* sub, const char* arg, char* out, size_t cap);
+// `ota status|check [force]|update <version> [force]` as one JSON line.
+size_t otaConsoleCommand(OtaService* svc, const char* sub, const char* arg, char* out, size_t cap, bool force = false);
 size_t otaStatusSuffix(const fota::OtaStatus& s, char* out, size_t cap);

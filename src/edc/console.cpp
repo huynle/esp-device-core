@@ -96,8 +96,9 @@ std::string helpText() {
     for (const ConsoleCommandDef& c : reg.profile().commands) h += c.help;
     h +=
         "  ota status                        signed OTA state (version, slot, last result, available update)\n"
-        "  ota check                         fetch + verify the release manifest (installs nothing)\n"
-        "  ota update <version>              install exactly the version 'ota check' found (" + reg.profile().ota_update_note + ")\n"
+        "  ota check [force]                 fetch + verify the release manifest (installs nothing); force also names a version that failed here before\n"
+        "  ota update <version> [force]      install exactly the version 'ota check' found (" + reg.profile().ota_update_note + ");\n"
+        "                                    force retries a version that previously failed its self-test or rolled back on this device\n"
         "  pin                               print the setup PIN (console only)\n"
         "  portal                            open the setup WiFi AP for 600 s\n"
         "  reboot                            restart (unsaved changes are lost)\n"
@@ -172,11 +173,13 @@ std::string Console::handle(const std::string& line) {
         return s;
     }
     if (cmd == "ota") {
-        const char* const kUsage = "ota status|check|update <version>   (update needs the exact version from 'ota check')";
+        const char* const kUsage = "ota status|check [force]|update <version> [force]   (update needs the exact version from 'ota check')";
         if (argc < 1) return usage(kUsage);
         const std::string sc = lower(t[1]);
-        if ((sc == "status" || sc == "check") && argc == 1) return host_.otaCommand(sc, "");
-        if (sc == "update" && argc == 2 && !t[2].empty()) return host_.otaCommand(sc, t[2]);
+        const bool force = argc >= 2 && lower(t.back()) == "force";
+        if (sc == "status" && argc == 1) return host_.otaCommand(sc, "", false);
+        if (sc == "check" && (argc == 1 || (argc == 2 && force))) return host_.otaCommand(sc, "", force);
+        if (sc == "update" && (argc == 2 || (argc == 3 && force)) && !t[2].empty() && lower(t[2]) != "force") return host_.otaCommand(sc, t[2], force);
         return usage(kUsage);
     }
     if (cmd == "pin") return "setup pin: " + working_.setup_pin;   // console only: no network path reaches this

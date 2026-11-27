@@ -1,5 +1,6 @@
 #include "edc/ota_service.h"
 #include <cstdio>
+#include "fota_semver.h"
 #include <cstring>
 
 namespace {
@@ -22,11 +23,30 @@ bool downloadState(fota::State s) {
 
 uint64_t intervalMs(uint32_t hours) { return (uint64_t)hours * 3600000ULL; }
 
+// The version a check refused as `rejected` must be in the rejected list and newer than the running one (the library checked
+// "newer" before it looked at the list). True and `out` set when exactly one entry qualifies.
+bool newerRejected(const fota::OtaStatus& s, const char* v) {
+    int cmp = 0;
+    return s.rejected && s.rejected->contains(v) && fota::compareVersions(v, s.current_version ? s.current_version : "", cmp) && cmp > 0;
+}
+bool uniqueRejectedOffer(const fota::OtaStatus& s, char* out, size_t cap) {
+    if (!s.rejected) return false;
+    int found = -1;
+    for (uint8_t i = 0; i < s.rejected->count; i++) {
+        if (!newerRejected(s, s.rejected->version[i])) continue;
+        if (found >= 0) return false;
+        found = i;
+    }
+    if (found < 0) return false;
+    copyStr(out, cap, s.rejected->version[found]);
+    return true;
+}
+
 } // namespace
 
 // ================================================================ identity / config
 std::string otaManifestUrl(const OtaProduct& p, const char* chip, const char* channel) {
-    if (!chip || !*chip || !otaChannelValid(channel)) return "";
+    if (!chip || !*chip || !otaChannelKnown(channel)) return "";   // which channel a build may select is decided before this
     return std::string("https://") + p.host + "/" + p.product + "/" + chip + "/" + channel + "/manifest.json";
 }
 
@@ -41,7 +61,7 @@ fota::OtaConfig otaBuildConfig(const OtaProduct& p, const char* const* hostList,
         if (urlBuf && urlCap) urlBuf[0] = 0;
         c.manifest_url = urlBuf && urlCap ? urlBuf : kEmpty;   // an empty URL can never be fetched: never another channel
     }
-    c.channel = channel && !strcmp(channel, "beta") ? "beta" : "stable";
+    c.channel = otaEffectiveChannel(channel, true);   // a known name (static storage); unknown -> stable, with the empty URL above
     c.allowed_hosts = hostList;
     c.allowed_host_count = 1;
     c.keys = p.keys;
@@ -60,7 +80,7 @@ FleetOtaEngine::FleetOtaEngine(fota::FleetOta& ota) : ota_(ota) {
 // ================================================================ service
 OtaService::OtaService(IOtaEngine& eng, IOtaHost& host, IOtaPolicy& policy, const char* channel)
     : eng_(eng), host_(host), policy_(policy) {
-    copyStr(channel_, sizeof channel_, otaChannelValid(channel) ? channel : "stable");
+    copyStr(channel_, sizeof channel_, otaEffectiveChannel(channel, true));
 }
 
 void OtaService::begin(uint64_t nowMs) {
@@ -75,7 +95,7 @@ void OtaService::setAuto(OtaAutoMode m, uint32_t h) {
     nextAuto_ = now_ + intervalMs(hours_);
 }
 
-OtaCallResult OtaService::check() {
+OtaCallResult OtaService::check(bool force) {
     OtaCallResult c;
     if (queued_ || held_ || busyState(eng_.currentState())) { c.code = "busy"; return c; }
     host_.mqttHold(true);   // the manifest fetch opens a TLS session; there is no heap for a third one next to MQTT
@@ -83,24 +103,60 @@ OtaCallResult OtaService::check() {
     host_.mqttHold(false);
     c.ok = r == fota::Reason::none;
     c.code = fota::reasonName(r);
-    c.update_available = c.ok;
+    c.update_available = c.ok;   // a rejected version is never "available": auto-install and a plain update cannot take it
     if (c.ok) copyStr(c.available, sizeof c.available, eng_.status().available_version);
+    if (r == fota::Reason::rejected) {
+        copyStr(c.detail, sizeof c.detail, "failed here before; retry only with force");
+        if (force) uniqueRejectedOffer(eng_.status(), c.rejected_offer, sizeof c.rejected_offer);
+    }
     return c;
 }
 
-OtaCallResult OtaService::update(const char* version) {
+OtaCallResult OtaService::update(const char* version, bool force) {
     OtaCallResult u;
     if (!version || !*version) { u.code = "version_required"; copyStr(u.detail, sizeof u.detail, "exact version required"); return u; }
     if (queued_ || held_ || busyState(eng_.currentState())) { u.code = "busy"; return u; }
-    const char* avail = eng_.status().available_version;
-    if (!avail || !*avail) { u.code = "no_update_available"; return u; }
-    copyStr(u.available, sizeof u.available, avail);
-    if (strcmp(version, avail) != 0) { u.code = "version_mismatch"; return u; }
+    if (force) {
+        // The rule "only what the last check offered" still holds: the forced path runs that check now. A normal offer must match
+        // exactly; a `rejected` offer must be a remembered version newer than the running one, and the library's own forced
+        // re-check then refuses anything but the exact manifest version (version_mismatch).
+        OtaCallResult c = check(true);
+        if (c.ok) {
+            copyStr(u.available, sizeof u.available, c.available);
+            if (strcmp(version, c.available) != 0) { u.code = "version_mismatch"; return u; }
+        } else if (!strcmp(c.code, "rejected")) {
+            copyStr(u.available, sizeof u.available, c.rejected_offer);
+            if (!newerRejected(eng_.status(), version) || (c.rejected_offer[0] && strcmp(version, c.rejected_offer) != 0)) {
+                u.code = "version_mismatch";
+                return u;
+            }
+        } else {
+            u.code = c.code;
+            copyStr(u.detail, sizeof u.detail, c.detail);
+            return u;
+        }
+    } else {
+        const fota::OtaStatus s = eng_.status();
+        const char* avail = s.available_version;
+        if (!avail || !*avail) {
+            if (s.last_check == fota::Reason::rejected) {
+                u.code = "rejected";
+                copyStr(u.detail, sizeof u.detail, "failed here before; retry with force");
+            } else {
+                u.code = "no_update_available";
+            }
+            return u;
+        }
+        copyStr(u.available, sizeof u.available, avail);
+        if (strcmp(version, avail) != 0) { u.code = "version_mismatch"; return u; }
+    }
     char why[48];
     if (!policy_.canUpdateNow(why, sizeof why)) { u.code = "device_refused"; copyStr(u.detail, sizeof u.detail, why); return u; }
-    copyStr(queuedVersion_, sizeof queuedVersion_, avail);
+    copyStr(queuedVersion_, sizeof queuedVersion_, version);
+    queuedForce_ = force;
     queued_ = true;   // the download starts from tick(): the MCP reply goes out first, the re-check blocks
     u.ok = true;
+    u.forced = force;
     u.code = "started";
     return u;
 }
@@ -109,7 +165,8 @@ void OtaService::tick(uint64_t nowMs) {
     now_ = nowMs;
     if (queued_) {
         queued_ = false;
-        startUpdate(queuedVersion_);
+        startUpdate(queuedVersion_, queuedForce_);
+        queuedForce_ = false;
     }
     eng_.loop();
     if (held_ && !downloadState(eng_.currentState())) {   // the download ended without a reboot: give MQTT back
@@ -119,10 +176,10 @@ void OtaService::tick(uint64_t nowMs) {
     autoStep();
 }
 
-void OtaService::startUpdate(const char* version) {
+void OtaService::startUpdate(const char* version, bool force) {
     held_ = true;
     host_.mqttHold(true);
-    fota::Reason r = eng_.update(version);
+    fota::Reason r = eng_.update(version, force);
     lastReason_ = fota::reasonName(r);
     if (r != fota::Reason::none) {
         held_ = false;
@@ -137,7 +194,7 @@ void OtaService::autoStep() {
     OtaCallResult c = check();
     if (mode_ != OtaAutoMode::Install || !c.ok) return;
     char why[48];
-    if (policy_.canUpdateNow(why, sizeof why)) startUpdate(c.available);   // else: the next interval tries again
+    if (policy_.canUpdateNow(why, sizeof why)) startUpdate(c.available, false);   // never forced; else: the next interval tries again
 }
 
 OtaOverview OtaService::overview() const {
@@ -172,11 +229,23 @@ size_t OtaService::statusJson(char* out, size_t cap) const {
                      fota::reasonName(s.last_check), (unsigned long)s.progress_bytes, (unsigned long)s.total_bytes, channel_,
                      otaAutoName(mode_), (unsigned long)hours_, queued_ ? "true" : "false", waiting);
     if (n < 0 || (size_t)n >= cap) { out[0] = 0; return 0; }
-    return (size_t)n;
+    size_t len = (size_t)n;
+    if (s.rejected && s.rejected->count) {   // like the library: the key only when the list is not empty, oldest first
+        len--;                               // reopen the object
+        for (uint8_t i = 0; i < s.rejected->count; i++) {
+            n = snprintf(out + len, cap - len, "%s\"%.32s\"", i ? "," : ",\"rejected\":[", s.rejected->version[i]);   // semver: no quoting needed
+            if (n < 0 || (size_t)n >= cap - len) { out[0] = 0; return 0; }
+            len += (size_t)n;
+        }
+        n = snprintf(out + len, cap - len, "]}");
+        if (n < 0 || (size_t)n >= cap - len) { out[0] = 0; return 0; }
+        len += (size_t)n;
+    }
+    return len;
 }
 
 // ================================================================ console / status line
-size_t otaConsoleCommand(OtaService* svc, const char* sub, const char* arg, char* out, size_t cap) {
+size_t otaConsoleCommand(OtaService* svc, const char* sub, const char* arg, char* out, size_t cap, bool force) {
     if (!out || !cap) return 0;
     if (!sub) sub = "";
     if (!arg) arg = "";
@@ -188,18 +257,24 @@ size_t otaConsoleCommand(OtaService* svc, const char* sub, const char* arg, char
         if (len) return len;
         n = snprintf(out, cap, "{\"error\":\"status does not fit\"}");
     } else if (!strcmp(sub, "check")) {
-        OtaCallResult c = svc->check();
-        n = snprintf(out, cap, "{\"ok\":%s,\"code\":\"%s\",\"update_available\":%s,\"available\":\"%s\"}", c.ok ? "true" : "false",
-                     c.code, c.update_available ? "true" : "false", c.available);
+        OtaCallResult c = svc->check(force);
+        char extra[320] = {0};
+        const char* hint = otaReasonText(c.code);
+        if (c.rejected_offer[0]) snprintf(extra, sizeof extra, ",\"rejected_offer\":\"%.33s\"", c.rejected_offer);
+        if (*hint) snprintf(extra + strlen(extra), sizeof extra - strlen(extra), ",\"hint\":\"%s\"", hint);
+        n = snprintf(out, cap, "{\"ok\":%s,\"code\":\"%s\",\"update_available\":%s,\"available\":\"%s\"%s}", c.ok ? "true" : "false",
+                     c.code, c.update_available ? "true" : "false", c.available, extra);
     } else if (!strcmp(sub, "update")) {
         if (!*arg) {
             n = snprintf(out, cap, "{\"error\":\"exact version required: ota update <version> (see ota check)\"}");
         } else {
-            OtaCallResult u = svc->update(arg);
-            n = snprintf(out, cap, "{\"ok\":%s,\"code\":\"%s\",\"detail\":\"%s\"}", u.ok ? "true" : "false", u.code, u.detail);
+            OtaCallResult u = svc->update(arg, force);
+            const char* hint = otaReasonText(u.code);
+            n = snprintf(out, cap, "{\"ok\":%s,\"code\":\"%s\",\"detail\":\"%s\",\"forced\":%s%s%s%s}", u.ok ? "true" : "false", u.code, u.detail,
+                         u.forced ? "true" : "false", *hint ? ",\"hint\":\"" : "", hint, *hint ? "\"" : "");
         }
     } else {
-        n = snprintf(out, cap, "{\"error\":\"usage: ota status|check|update <version>\"}");
+        n = snprintf(out, cap, "{\"error\":\"usage: ota status|check [force]|update <version> [force]\"}");
     }
     if (n < 0) { out[0] = 0; return 0; }
     return (size_t)n >= cap ? cap - 1 : (size_t)n;

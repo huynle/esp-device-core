@@ -76,9 +76,9 @@ void DeviceRuntime::setup(const std::function<void(CoreConfig&)>& seedFirstBoot)
     edcConsoleWriteUnlogged(sink_, "> ", 2);
 }
 
-std::string DeviceRuntime::otaCommand(const std::string& sub, const std::string& arg) {
+std::string DeviceRuntime::otaCommand(const std::string& sub, const std::string& arg, bool force) {
     char b[768];
-    otaConsoleCommand(ota_.service(), sub.c_str(), arg.c_str(), b, sizeof b);
+    otaConsoleCommand(ota_.service(), sub.c_str(), arg.c_str(), b, sizeof b, force);
     return b;
 }
 

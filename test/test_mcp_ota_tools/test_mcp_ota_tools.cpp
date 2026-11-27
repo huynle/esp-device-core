@@ -63,8 +63,9 @@ struct FakeOta : IOtaApi {
     OtaOverview ov;
     int checks = 0, updates = 0;
     std::string lastVersion;
-    OtaCallResult check() override { checks++; return chk; }
-    OtaCallResult update(const char* v) override { updates++; lastVersion = v ? v : "<null>"; return upd; }
+    bool lastForce = false, lastCheckForce = false;
+    OtaCallResult check(bool force) override { checks++; lastCheckForce = force; return chk; }
+    OtaCallResult update(const char* v, bool force) override { updates++; lastVersion = v ? v : "<null>"; lastForce = force; return upd; }
     size_t statusJson(char* out, size_t cap) const override {
         if (status.size() + 1 > cap) return 0;
         memcpy(out, status.c_str(), status.size() + 1);
@@ -96,7 +97,13 @@ void test_ota_tools_are_listed_with_the_documented_schemas_and_annotations() {
     JsonObject v = up["inputSchema"]["properties"]["version"];
     TEST_ASSERT_EQUAL_STRING("string", v["type"].as<const char*>());
     TEST_ASSERT_EQUAL(32, v["maxLength"].as<int>());
-    TEST_ASSERT_EQUAL(1, up["inputSchema"]["properties"].size());
+    TEST_ASSERT_EQUAL(2, up["inputSchema"]["properties"].size());
+    JsonObject f = up["inputSchema"]["properties"]["force"];
+    TEST_ASSERT_EQUAL_STRING("boolean", f["type"].as<const char*>());
+    TEST_ASSERT_FALSE_MESSAGE(f["default"].as<bool>(), "force defaults to false");
+    TEST_ASSERT_TRUE(f["default"].is<bool>());
+    TEST_ASSERT_EQUAL_STRING("retry a version that previously failed its self-test or rolled back on this device", f["description"].as<const char*>());
+    TEST_ASSERT_EQUAL(1, up["inputSchema"]["required"].size());
     TEST_ASSERT_EQUAL_STRING("version", up["inputSchema"]["required"][0].as<const char*>());
     TEST_ASSERT_TRUE(contains(up["description"].as<const char*>(), "ota_check"));
     TEST_ASSERT_TRUE(contains(up["description"].as<const char*>(), "ota_status"));    // progress is read there
@@ -170,8 +177,10 @@ void test_ota_update_requires_an_exact_version_argument() {
     TEST_ASSERT_EQUAL(-32602, rpcCode(c));
     Resp d; call(d, "ota_update", "{\"version\":null}");
     TEST_ASSERT_EQUAL(-32602, rpcCode(d));
-    Resp e; call(e, "ota_update", "{\"version\":\"0.4.1\",\"force\":true}");
+    Resp e; call(e, "ota_update", "{\"version\":\"0.4.1\",\"latest\":true}");
     TEST_ASSERT_EQUAL(-32602, rpcCode(e));
+    Resp e2; call(e2, "ota_update", "{\"version\":\"0.4.1\",\"force\":\"yes\"}");
+    TEST_ASSERT_EQUAL_MESSAGE(-32602, rpcCode(e2), "force is a boolean");
     Resp g; call(g, "ota_update", "{\"version\":\"0.4.1-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}");
     TEST_ASSERT_EQUAL_MESSAGE(-32602, rpcCode(g), "longer than maxLength 32");
     TEST_ASSERT_EQUAL_MESSAGE(0, f.updates, "nothing reached the service");
@@ -223,6 +232,37 @@ void test_ota_update_refusals_are_tool_errors_with_the_reason() {
     TEST_ASSERT_TRUE(empty.doc["result"]["isError"].as<bool>());
 }
 
+void test_ota_update_force_is_passed_to_the_service_and_defaults_to_false() {
+    FakeOta f; T->setApi(&f);
+    f.upd.ok = true; f.upd.code = "started";
+    Resp a; call(a, "ota_update", "{\"version\":\"0.4.1\"}");
+    okTool(a);
+    TEST_ASSERT_FALSE(f.lastForce);
+    f.upd.forced = true;
+    Resp b; call(b, "ota_update", "{\"version\":\"0.4.1\",\"force\":true}");
+    JsonObject o = okTool(b);
+    TEST_ASSERT_TRUE(f.lastForce);
+    TEST_ASSERT_TRUE(o["forced"].as<bool>());
+    Resp c; call(c, "ota_update", "{\"version\":\"0.4.1\",\"force\":false}");
+    okTool(c);
+    TEST_ASSERT_FALSE(f.lastForce);
+    TEST_ASSERT_EQUAL(3, f.updates);
+}
+void test_a_rejected_version_is_explained_by_check_and_update() {
+    FakeOta f; T->setApi(&f);
+    f.chk.ok = false; f.chk.code = "rejected";
+    Resp a; call(a, "ota_check");
+    JsonObject e = errTool(a);
+    TEST_ASSERT_EQUAL_STRING("rejected", e["code"].as<const char*>());
+    TEST_ASSERT_TRUE(contains(e["hint"].as<const char*>(), "force"));
+    TEST_ASSERT_FALSE_MESSAGE(f.lastCheckForce, "ota_check never forces");
+    f.upd.ok = false; f.upd.code = "rejected";
+    Resp b; call(b, "ota_update", "{\"version\":\"0.4.1\"}");
+    JsonObject u = errTool(b);
+    TEST_ASSERT_EQUAL_STRING("rejected", u["code"].as<const char*>());
+    TEST_ASSERT_TRUE(contains(u["hint"].as<const char*>(), "self-test"));
+    TEST_ASSERT_TRUE(contains(u["error"].as<const char*>(), "rejected"));
+}
 void test_registration_order_and_a_second_registration_is_refused() {
     Resp r; rpc(r, "tools/list");
     TEST_ASSERT_EQUAL(3, (int)r.doc["result"]["tools"].size());
@@ -258,6 +298,8 @@ int main() {
     RUN_TEST(test_ota_update_passes_the_exact_string_and_returns_started);
     RUN_TEST(test_ota_update_forwards_the_callers_version_not_a_constant);
     RUN_TEST(test_ota_update_refusals_are_tool_errors_with_the_reason);
+    RUN_TEST(test_ota_update_force_is_passed_to_the_service_and_defaults_to_false);
+    RUN_TEST(test_a_rejected_version_is_explained_by_check_and_update);
     RUN_TEST(test_registration_order_and_a_second_registration_is_refused);
     RUN_TEST(test_a_product_can_replace_the_descriptions);
     return UNITY_END();

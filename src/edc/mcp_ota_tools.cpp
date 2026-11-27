@@ -14,7 +14,9 @@ const char* const kUpdateDesc =
     "Install the update that ota_check found. `version` must equal that verified available version exactly (no 'latest'). "
     "Returns immediately with started; the device then re-verifies the manifest, downloads and verifies the image in its main loop, and "
     "reboots by itself. Follow progress with ota_status; the connection drops during the reboot. If the new image fails its self-test or "
-    "does not confirm itself in time it rolls back to the previous image automatically.";
+    "does not confirm itself in time it rolls back to the previous image automatically, and the device remembers that version as rejected "
+    "(ota_status lists it): it is then refused with code rejected unless `force` is true.";
+const char* const kForceDesc = "retry a version that previously failed its self-test or rolled back on this device";
 
 void unavailable(ToolCall& call) {
     call.doc()["error"] = "this firmware has no OTA service attached";
@@ -35,7 +37,7 @@ bool OtaMcpTools::registerWith(McpServer& server) {
 }
 
 std::vector<Prop> OtaMcpTools::updateProps(void*) {
-    return {propStr("version", true, "The exact version reported by ota_check, e.g. 0.4.1.", 32)};
+    return {propStr("version", true, "The exact version reported by ota_check, e.g. 0.4.1.", 32), propBoolDef("force", kForceDesc, false)};
 }
 
 void OtaMcpTools::runStatus(void* self, ToolCall& call) {
@@ -62,6 +64,7 @@ void OtaMcpTools::runCheck(void* self, ToolCall& call) {
     // "already up to date" is an answer, not a failure; everything else (fetch, signature, policy, busy) is.
     const bool benign = c.ok || strcmp(c.code, "not_newer") == 0;
     if (!benign) s["error"] = std::string("update check failed: ") + c.code;
+    if (*otaReasonText(c.code)) s["hint"] = otaReasonText(c.code);
     call.reply(!benign);
 }
 
@@ -69,10 +72,13 @@ void OtaMcpTools::runUpdate(void* self, ToolCall& call) {
     OtaMcpTools* t = (OtaMcpTools*)self;
     if (!t->api_) return unavailable(call);
     const char* version = call.args["version"].as<const char*>();
-    const OtaCallResult u = t->api_->update(version);
+    const bool force = call.args["force"] | false;
+    const OtaCallResult u = t->api_->update(version, force);
     JsonDocument& s = call.doc();
     s["started"] = u.ok;
     s["code"] = u.code;
+    if (u.forced) s["forced"] = true;
+    if (*otaReasonText(u.code)) s["hint"] = otaReasonText(u.code);
     if (u.ok) {
         s["version"] = version;
         s["note"] = "Started: the device downloads in its main loop and reboots by itself when verified. Poll ota_status; "

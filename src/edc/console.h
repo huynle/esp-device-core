@@ -16,6 +16,12 @@ public:
     virtual void requestFactoryReset() = 0;      // host does: verified OFF, erase config, reboot
     // `ota status|check|update <version>`: returns the JSON line to print. Hosts without OTA keep the default.
     virtual std::string otaCommand(const std::string& sub, const std::string& arg) { (void)sub; (void)arg; return "error: ota not available"; }
+    // `ota check force` / `ota update <version> force`: the console always calls this one. The default serves plain commands through
+    // the two-argument form (hosts written before the flag) and refuses force.
+    virtual std::string otaCommand(const std::string& sub, const std::string& arg, bool force) {
+        if (force) return "error: this firmware does not support 'force'";
+        return otaCommand(sub, arg);
+    }
 };
 
 constexpr size_t CONSOLE_MAX_LINE = 256;

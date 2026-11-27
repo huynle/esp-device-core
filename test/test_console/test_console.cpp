@@ -10,7 +10,10 @@ struct Host : IConsoleHost {
     void requestPortal() override { portals++; }
     void requestFactoryReset() override { resets++; }
     std::vector<std::string> otaCalls;
-    std::string otaCommand(const std::string& sub, const std::string& arg) override { otaCalls.push_back(sub + "|" + arg); return "{\"from\":\"host\",\"sub\":\"" + sub + "\"}"; }
+    std::string otaCommand(const std::string& sub, const std::string& arg, bool force) override {
+        otaCalls.push_back(sub + "|" + arg + (force ? "|force" : ""));
+        return "{\"from\":\"host\",\"sub\":\"" + sub + "\"}";
+    }
 };
 
 using MemConfigStore = MemConfigStoreT<CoreConfig>;
@@ -215,11 +218,39 @@ void test_ota_command_passes_status_check_and_exact_update_to_the_host() {
     TEST_ASSERT_EQUAL_STRING("update|0.4.1", host.otaCalls[2].c_str());
     TEST_ASSERT_EQUAL_MESSAGE(0, host.reboots, "the console never reboots by itself: the library does after the download");
 }
+void test_ota_force_is_an_explicit_last_word_for_check_and_update() {
+    TEST_ASSERT_TRUE(has(run("ota check force"), "\"check\""));
+    TEST_ASSERT_TRUE(has(run("ota update 0.4.1 FORCE"), "\"update\""));
+    TEST_ASSERT_EQUAL(2, (int)host.otaCalls.size());
+    TEST_ASSERT_EQUAL_STRING("check||force", host.otaCalls[0].c_str());
+    TEST_ASSERT_EQUAL_STRING("update|0.4.1|force", host.otaCalls[1].c_str());
+    std::string h = run("help");
+    TEST_ASSERT_TRUE(has(h, "ota check [force]"));
+    TEST_ASSERT_TRUE(has(h, "ota update <version> [force]"));
+}
+// A host written before the force flag overrides only the two-argument form: it still serves plain commands, and refuses force.
+void test_an_older_host_serves_plain_ota_commands_and_refuses_force() {
+    struct Old : IConsoleHost {
+        std::vector<std::string> calls;
+        std::string statusText() override { return ""; }
+        void requestReboot() override {}
+        void requestPortal() override {}
+        void requestFactoryReset() override {}
+        std::string otaCommand(const std::string& sub, const std::string& arg) override { calls.push_back(sub + "|" + arg); return "{\"old\":1}"; }
+    } old;
+    CoreConfig c = cfg; MemConfigStore st;
+    Console con2(c, st, old);
+    TEST_ASSERT_EQUAL_STRING("{\"old\":1}", con2.handle("ota update 0.4.1").c_str());
+    std::string r = con2.handle("ota update 0.4.1 force");
+    TEST_ASSERT_TRUE_MESSAGE(isErr(r), r.c_str());
+    TEST_ASSERT_EQUAL(1, (int)old.calls.size());
+}
 void test_ota_command_rejects_missing_or_extra_arguments_before_the_host_is_asked() {
-    for (const char* bad : {"ota", "ota bogus", "ota status now", "ota check 0.4.1", "ota update", "ota update latest now", "ota update 0.4.1 0.4.2", "ota update \"\""}) {
+    for (const char* bad : {"ota", "ota bogus", "ota status now", "ota status force", "ota check 0.4.1", "ota check force force", "ota update", "ota update force",
+                            "ota update latest now", "ota update 0.4.1 0.4.2", "ota update 0.4.1 force now", "ota update \"\""}) {
         std::string r = run(bad);
         TEST_ASSERT_TRUE_MESSAGE(isErr(r), bad);
-        TEST_ASSERT_TRUE_MESSAGE(has(r, "ota status|check|update <version>"), bad);
+        TEST_ASSERT_TRUE_MESSAGE(has(r, "ota status|check [force]|update <version> [force]"), bad);
     }
     TEST_ASSERT_EQUAL_MESSAGE(0, (int)host.otaCalls.size(), "nothing reached the OTA service");
     TEST_ASSERT_TRUE(has(run("ota update"), "exact"));
@@ -500,6 +531,8 @@ int main() {
     RUN_TEST(test_dev_channel_is_settable_when_the_product_opts_in);
     RUN_TEST(test_ota_command_passes_status_check_and_exact_update_to_the_host);
     RUN_TEST(test_ota_command_rejects_missing_or_extra_arguments_before_the_host_is_asked);
+    RUN_TEST(test_ota_force_is_an_explicit_last_word_for_check_and_update);
+    RUN_TEST(test_an_older_host_serves_plain_ota_commands_and_refuses_force);
     RUN_TEST(test_ota_command_without_a_service_says_so);
     RUN_TEST(test_set_can_clear_with_empty_quotes);
     RUN_TEST(test_wifi_command_quotes_and_open_network);
