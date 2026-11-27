@@ -169,22 +169,23 @@ void OtaService::tick(uint64_t nowMs) {
         queuedForce_ = false;
     }
     eng_.loop();
-    if (held_ && !downloadState(eng_.currentState())) {   // the download ended without a reboot: give MQTT back
-        held_ = false;
-        host_.mqttHold(false);
-    }
+    if (held_ && !downloadState(eng_.currentState())) endHold();   // the download ended without a reboot: give MQTT (and the TX power) back
     autoStep();
 }
 
 void OtaService::startUpdate(const char* version, bool force) {
     held_ = true;
     host_.mqttHold(true);
+    if (watcher_) watcher_->downloadStarting();   // before the engine connects: the TLS handshake is part of the download
     fota::Reason r = eng_.update(version, force);
     lastReason_ = fota::reasonName(r);
-    if (r != fota::Reason::none) {
-        held_ = false;
-        host_.mqttHold(false);
-    }
+    if (r != fota::Reason::none) endHold();
+}
+
+void OtaService::endHold() {
+    held_ = false;
+    host_.mqttHold(false);
+    if (watcher_) watcher_->downloadEnded();
 }
 
 void OtaService::autoStep() {

@@ -264,6 +264,29 @@ What a product changes for 0.4.0: nothing, unless it wants `dev` (set `allow_dev
 should accept `force` overrides `IConsoleHost::otaCommand(sub, arg, force)` (the two-argument form still serves plain commands). An MCP client that
 validates schemas sees one new optional property on `ota_update`.
 
+### Lower WiFi TX power during the download (`ota_tx_power_dbm`, since 0.5.0)
+
+While a pull OTA download and its verification run, the runtime lowers the WiFi TX power to `ProductProfile::ota_tx_power_dbm` (default **11**
+dBm) and puts the previous value back when the download ends without a reboot: failure, timeout, a refusal inside the library, any state that
+is no longer downloading / verifying. After a successful download it stays low until the reboot (which resets the radio). It reads the current
+power first (`esp_wifi_get_max_tx_power`) and restores exactly that; it never raises the power (a product already at or below the value keeps
+its own), and it changes nothing when the power cannot be read. The value is mapped to the highest Arduino `WIFI_POWER_*` level not above it,
+within 2..21 dBm (14 gives 13, 10 gives 8.5). **0 switches it off.** Console lines (also in `device_logs`):
+
+```
+[ota] wifi tx power 11 dBm for the download (was 19.5 dBm)
+[ota] wifi tx power restored to 19.5 dBm
+```
+
+Why: a unit on a weak 5 V rail can wedge (no reset, no network) during a long download, when the radio's current peaks pull the supply down;
+less TX power means smaller peaks. This is a **mitigation, not a substitute for an adequate supply**: a board that browns out under load
+will still misbehave elsewhere. A lower power also means less range; a unit at the edge of its access point may download more slowly or fail
+(it then retries like any failed download). The LAN push OTA (ArduinoOTA) is not covered.
+
+```cpp
+deviceRegistry().profile().ota_tx_power_dbm = 8;    // before rt.setup(); 0 = leave the power alone
+```
+
 ## 6. DeviceHooks
 
 `boardInit` (UARTs, pins), `build` (everything above), `tick` (your periodic work, first in every pass), `faulted` (LED), `beforeFactoryReset`, `beforeLanOta` (never leave an output on across

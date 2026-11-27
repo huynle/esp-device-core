@@ -103,6 +103,18 @@ void test_the_boot_and_the_ota_runtime_apply_the_dev_channel_opt_in() {
     TEST_ASSERT_TRUE(has(o, "otaEffectiveChannel(in.cfg->ota_channel.c_str(), deviceRegistry().profile().allow_dev_channel)"));
     TEST_ASSERT_FALSE_MESSAGE(has(o, "in.cfg->ota_channel.c_str(), manifestUrl_"), "never the raw stored channel");
 }
+void test_the_ota_runtime_lowers_the_tx_power_for_the_download() {
+    const std::string o = glue("ota_runtime.cpp");
+    const size_t svc = o.find("service_ = new (serviceMem_) OtaService(");
+    const size_t guard = o.find("OtaTxPowerGuard(radio_, deviceRegistry().profile().ota_tx_power_dbm", svc);
+    TEST_ASSERT_TRUE_MESSAGE(svc != std::string::npos && guard != std::string::npos, "the guard takes the product's ota_tx_power_dbm");
+    const size_t watch = o.find("service_->setDownloadWatcher(guard)", guard);
+    TEST_ASSERT_TRUE_MESSAGE(watch != std::string::npos && watch < o.find("service_->begin(nowMs)"), "wired before the service can start a download");
+    TEST_ASSERT_TRUE_MESSAGE(has(o, "esp_wifi_get_max_tx_power(&q) == ESP_OK"), "a failed read must be visible (WiFi.getTxPower() hides it)");
+    TEST_ASSERT_TRUE(has(o, "esp_wifi_set_max_tx_power(q) == ESP_OK"));
+    TEST_ASSERT_TRUE_MESSAGE(has(o, "edcLog().println(line)"), "the change and the restore are console lines (device_logs)");
+    TEST_ASSERT_TRUE(has(glue("ota_runtime.h"), "uint8_t guardMem_[sizeof(OtaTxPowerGuard)]"));
+}
 void test_the_rollback_override_of_the_ota_library_is_not_redefined_here() {
     for (const auto& f : filesIn("src/edc")) TEST_ASSERT_FALSE_MESSAGE(has(readFile(f), "verifyRollbackLater"), f.c_str());
     for (const auto& f : filesIn("src/edc/esp")) TEST_ASSERT_FALSE_MESSAGE(has(readFile(f), "verifyRollbackLater"), f.c_str());
@@ -293,6 +305,7 @@ int main() {
     RUN_TEST(test_the_librarys_installing_auto_check_is_never_enabled);
     RUN_TEST(test_ota_checks_and_updates_go_only_through_the_service);
     RUN_TEST(test_the_rollback_override_of_the_ota_library_is_not_redefined_here);
+    RUN_TEST(test_the_ota_runtime_lowers_the_tx_power_for_the_download);
     RUN_TEST(test_console_output_uses_the_chunked_writer_and_the_tx_timeout_is_never_zero);
     RUN_TEST(test_the_status_lines_show_min_block_and_sheds);
     RUN_TEST(test_the_heap_watermark_is_sampled_every_loop_before_the_product_and_right_after_the_mqtt_handshake);

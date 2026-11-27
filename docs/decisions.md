@@ -123,3 +123,14 @@ remembered versions (the library enforces the exact one anyway, so the console n
 The pioarduino `stable` download URL moved to 61.04.00, which lacks `mbedtls/sha256.h`, and every unpinned build broke without a change of its own. The
 example pins 55.03.312 and products are told to pin too (integration.md, section 1). esp-fleet-ota is pinned by full commit in `library.json`, the native
 env and the example alike, so a product that uses the same full hash gets one copy in `.pio/libdeps`.
+
+## D20. Lower the TX power for the OTA download, in the service's download window
+A unit on a weak 5 V rail wedged during a 1.6 MB download and was fine on a steady supply; the radio's transmit peaks are the largest current
+draw of a download. `ProductProfile::ota_tx_power_dbm` (default 11, 0 = off) is applied by `OtaTxPowerGuard`, a pure watcher that
+`OtaService` tells when its existing MQTT hold opens (before the engine's `update()`, so the TLS handshake is covered) and closes (every
+way out without a reboot goes through the same `endHold`). It reads the power first and restores exactly what it read, never raises it, and
+leaves it alone when the read fails. The device side uses `esp_wifi_get/set_max_tx_power`, because `WiFi.getTxPower()` answers 19.5 dBm when it
+cannot read, and restoring a guess is worse than not lowering. It is a mitigation, documented as such. **Rejected:** feeding the guard the
+engine's state every tick (the power would drop only after `update()` had already connected); a setting (it is a property of the board's
+supply, decided by the product in code); lowering for the manifest check too (short, and the check needs range to find the server at all).
+

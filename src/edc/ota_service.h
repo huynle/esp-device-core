@@ -11,6 +11,7 @@
 #include "fota_signature.h"
 #include "edc/ota_api.h"
 #include "edc/ota_settings.h"
+#include "edc/ota_tx_power.h"
 
 // ---- identity -----------------------------------------------------------------------------------------------------------
 struct OtaProduct {
@@ -79,9 +80,13 @@ public:
     size_t statusJson(char* out, size_t cap) const override;
     OtaOverview overview() const override;
     const char* lastUpdateReason() const { return lastReason_; }
+    // Told when the download window opens (before the engine's update() call) and closes without a reboot (failure, timeout, refusal).
+    // Optional; e.g. OtaTxPowerGuard.
+    void setDownloadWatcher(IOtaDownloadWatcher* w) { watcher_ = w; }
 private:
     void startUpdate(const char* version, bool force);
     void autoStep();
+    void endHold();
     IOtaEngine& eng_;
     IOtaHost& host_;
     IOtaPolicy& policy_;
@@ -92,6 +97,7 @@ private:
     bool queued_ = false, held_ = false, queuedForce_ = false;
     char queuedVersion_[34] = {0};
     const char* lastReason_ = "none";
+    IOtaDownloadWatcher* watcher_ = nullptr;
 };
 
 // `ota status|check [force]|update <version> [force]` as one JSON line.

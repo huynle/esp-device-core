@@ -33,6 +33,14 @@ private:
     alignas(fota::EspFleetOta) uint8_t fleetMem_[sizeof(fota::EspFleetOta)];
     alignas(FleetOtaEngine) uint8_t engineMem_[sizeof(FleetOtaEngine)];
     alignas(OtaService) uint8_t serviceMem_[sizeof(OtaService)];
+    // the radio's TX power, lowered during the download (ProductProfile::ota_tx_power_dbm)
+    class EspTxPower : public IWifiTxPower {
+    public:
+        bool read(int8_t& q) override;
+        bool write(int8_t q) override;
+    };
+    EspTxPower radio_;
+    alignas(OtaTxPowerGuard) uint8_t guardMem_[sizeof(OtaTxPowerGuard)];
     char manifestUrl_[128];                        // the library keeps a pointer to it
     fota::DeviceIdentity identity_{};
     fota::EspFleetOta* fleet_ = nullptr;

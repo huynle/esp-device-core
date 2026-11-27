@@ -75,6 +75,9 @@ struct ProductProfile {
     // Build-time opt-in for the `dev` OTA channel (bench / development builds). false (production): `dev` is refused by the console and
     // validation, and a stored "dev" falls back to stable at boot with a console warning. Set it in code, never from a setting.
     bool allow_dev_channel = false;
+    // WiFi TX power (dBm) while a pull OTA download / verify runs; the previous power is restored afterwards. Lower current peaks on a weak
+    // supply (a mitigation, not a fix for one). Mapped to the highest Arduino WIFI_POWER_* level not above it, 2..21; never raises it. 0 = off.
+    uint8_t ota_tx_power_dbm = 11;
 };
 
 class ConfigRegistry {
