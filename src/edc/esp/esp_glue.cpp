@@ -71,6 +71,8 @@ const char* edcResetReasonName() {
 
 void edcFillPlatform(PlatformInfo& p) {
     p.reset_reason = edcResetReasonName();
+    p.wifi_mac_valid = esp_read_mac(p.wifi_mac, ESP_MAC_WIFI_STA) == ESP_OK;   // from eFuse: valid before WiFi starts
+    p.chip = CONFIG_IDF_TARGET;                                                 // "esp32c3", "esp32s3", ...
     p.heap_free = ESP.getFreeHeap();
     p.heap_min_free = ESP.getMinFreeHeap();
     p.heap_largest_block = ESP.getMaxAllocHeap();

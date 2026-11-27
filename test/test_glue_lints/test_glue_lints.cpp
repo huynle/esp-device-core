@@ -171,6 +171,39 @@ void test_no_private_or_product_specific_names_in_the_library() {
     }
 }
 
+// ---------------------------------------------------------------- the retained MQTT status carries the identity (keys are only ever added)
+void test_the_status_publish_adds_the_identity_inside_one_packet() {
+    const std::string m = glue("mqtt_runtime.cpp");
+    const size_t pub = m.find("hooks_.statusPayload(buf_, sizeof buf_)");
+    TEST_ASSERT_TRUE_MESSAGE(pub != std::string::npos, "the product writes its document into the scratch buffer first");
+    const size_t add = m.find("mqttStatusWithIdentity(buf_, n, sizeof buf_, topicStatus_.size(), &id)", pub);
+    TEST_ASSERT_TRUE_MESSAGE(add != std::string::npos, "then the tested pure splice adds the identity, limited to one packet on the status topic");
+    TEST_ASSERT_TRUE(m.find("publish(topicStatus_, n, true)", add) != std::string::npos);
+    TEST_ASSERT_TRUE(has(glue("mqtt_runtime.h"), "void setIdentity("));
+}
+void test_the_runtime_gives_mqtt_the_identity_before_the_product_builds() {
+    const std::string r = glue("device_runtime.cpp");
+    const size_t ident = r.find("mqtt_.setIdentity(");
+    const size_t build = r.find("hooks_.build()");
+    TEST_ASSERT_TRUE_MESSAGE(ident != std::string::npos && ident < build, "set before build: the product's setHooks() must not be able to drop it");
+    TEST_ASSERT_TRUE(r.find("statusIdentity(p, deviceRegistry().profile())", ident) != std::string::npos);
+    TEST_ASSERT_TRUE_MESSAGE(has(r, "p.config_hash = configHash(boot_)"), "the hash of the configuration the device runs with");
+    TEST_ASSERT_TRUE_MESSAGE(has(r, "id=%s config=%s"), "console status shows the device id and the config hash");
+}
+void test_the_platform_reads_the_station_mac_and_the_chip() {
+    const std::string g = glue("esp_glue.cpp");
+    TEST_ASSERT_TRUE(has(g, "esp_read_mac(p.wifi_mac, ESP_MAC_WIFI_STA)"));
+    TEST_ASSERT_TRUE(has(g, "p.wifi_mac_valid ="));
+    TEST_ASSERT_TRUE(has(g, "p.chip = CONFIG_IDF_TARGET"));
+}
+void test_the_example_names_its_product_and_board_and_publishes_the_contract_keys() {
+    const std::string e = readFile("examples/minimal/src/main.cpp");
+    TEST_ASSERT_TRUE(has(e, "p.product = "));
+    TEST_ASSERT_TRUE(has(e, "p.board = FOTA_BOARD"));
+    for (const char* k : {"\\\"fw\\\"", "\\\"level\\\"", "\\\"fw_version\\\"", "\\\"uptime_s\\\"", "\\\"wifi_rssi\\\"", "\\\"ota\\\""})
+        TEST_ASSERT_TRUE_MESSAGE(has(e, k), k);
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_the_glue_sources_are_found);
@@ -186,5 +219,9 @@ int main() {
     RUN_TEST(test_the_watchdog_is_fed_around_blocking_handshakes);
     RUN_TEST(test_no_glue_file_prints_or_logs_a_secret);
     RUN_TEST(test_no_private_or_product_specific_names_in_the_library);
+    RUN_TEST(test_the_status_publish_adds_the_identity_inside_one_packet);
+    RUN_TEST(test_the_runtime_gives_mqtt_the_identity_before_the_product_builds);
+    RUN_TEST(test_the_platform_reads_the_station_mac_and_the_chip);
+    RUN_TEST(test_the_example_names_its_product_and_board_and_publishes_the_contract_keys);
     return UNITY_END();
 }

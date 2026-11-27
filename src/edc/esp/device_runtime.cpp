@@ -23,6 +23,7 @@ void DeviceRuntime::beginOta(const OtaRuntimeInit& init) {
 void DeviceRuntime::fillPlatform(PlatformInfo& p) {
     edcFillPlatform(p);
     p.device_name = boot_.device_name;
+    p.config_hash = configHash(boot_);                          // the configuration this boot runs with; secrets are not part of it
     p.heap_min_largest_block = heap_.minLargestBlock();
     p.tunnel_up = tunnel_.isOpen();
     p.tunnel_reconnects = tunnel_.reconnects();
@@ -52,6 +53,11 @@ void DeviceRuntime::setup(const std::function<void(CoreConfig&)>& seedFirstBoot)
     portalLogic_.reset(new PortalLogic(portalCfg_, store_, fwVersion_));
     portal_->attach(portalLogic_.get());
     console_.reset(new Console(work_, store_, *this));
+    mqtt_.setIdentity([this]() {                              // device_id, device_name, product, chip, board, rssi, config_hash
+        PlatformInfo p;
+        fillPlatform(p);
+        return statusIdentity(p, deviceRegistry().profile());
+    });
 
     if (hooks_.build) hooks_.build();                          // the product: controller, MCP server, telemetry, OTA identity
 
@@ -77,6 +83,11 @@ std::string DeviceRuntime::statusText() {
              (unsigned)mqtt_.session().stats().sheds);
     out += b;
     out += "\nmqtt=" + mqtt_.session().statusText(nowMs()) + " [" + mqttTransportLabel(mqttTransportPlan(boot_)) + "]";
+    PlatformInfo p;
+    fillPlatform(p);
+    const std::string id = p.wifi_mac_valid ? formatMac(p.wifi_mac) : std::string("unknown");
+    snprintf(b, sizeof b, "\nid=%s config=%s chip=%s", id.c_str(), p.config_hash.c_str(), p.chip.c_str());
+    out += b;
     return out;
 }
 

@@ -24,6 +24,8 @@ static const LampConfig& L(const CoreConfig& c) { return static_cast<const LampC
 static void registerLamp() {
     ProductProfile& p = deviceRegistry().profile();
     p.slug = "lamp";
+    p.product = "lamp";                                         // "product" in the retained MQTT status (fleet discovery)
+    p.board = FOTA_BOARD;                                       // "board" in it: the PlatformIO board id the OTA manifest is checked against
     p.portal_title = "Lamp setup";
     p.nvs_namespace = "lampcfg";
     SettingDef b;
@@ -101,7 +103,19 @@ static void build() {
     mh.telemetry = &gTelemetry;
     mh.bootId = []() { return std::string("00000001"); };
     mh.now32Ms = []() { return (uint32_t)millis(); };
-    mh.statusPayload = [](char* out, size_t cap) { int n = snprintf(out, cap, "{\"fw\":\"%s\",\"level\":%u}", FIRMWARE_VERSION, (unsigned)gLevel); return n > 0 ? (size_t)n : (size_t)0; };
+    // The product's part of the retained status document. The runtime adds device_id, device_name, product, chip, board, rssi and config_hash
+    // (docs/integration.md, "The retained status message"). Return 0 rather than a truncated document.
+    mh.statusPayload = [](char* out, size_t cap) {
+        const OtaService* ota = gRt->otaService();
+        const OtaOverview ov = ota ? ota->overview() : OtaOverview();
+        char avail[40];
+        if (ov.available[0]) snprintf(avail, sizeof avail, "\"%s\"", ov.available); else snprintf(avail, sizeof avail, "null");
+        const int n = snprintf(out, cap, "{\"fw\":\"%s\",\"level\":%u,\"fw_version\":\"%s\",\"uptime_s\":%u,\"wifi_rssi\":%d,"
+                                         "\"ota\":{\"state\":\"%s\",\"last_result\":\"%s\",\"available\":%s}}",
+                               FIRMWARE_VERSION, (unsigned)gLevel, FIRMWARE_VERSION, (unsigned)(millis() / 1000), gRt->wifiUp() ? (int)WiFi.RSSI() : 0,
+                               ota ? ov.state : "unavailable", ov.last_result, avail);
+        return n > 0 && (size_t)n < cap ? (size_t)n : (size_t)0;
+    };
     gRt->mqtt().setHooks(mh);
 
     OtaRuntimeInit oi;

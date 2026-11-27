@@ -102,7 +102,12 @@ void MqttRuntime::loop(uint64_t now, bool online, bool tunnelUp) {
     }
     if (hooks_.statusPayload && now - lastStatusMs_ >= 10000) {
         lastStatusMs_ = now;
-        publish(topicStatus_, hooks_.statusPayload(buf_, sizeof buf_), true);
+        size_t n = hooks_.statusPayload(buf_, sizeof buf_);
+        if (n && identity_) {                                            // keys are only added; no room on one packet: the product's document as is
+            const StatusIdentity id = identity_();
+            n = mqttStatusWithIdentity(buf_, n, sizeof buf_, topicStatus_.size(), &id);
+        }
+        publish(topicStatus_, n, true);
     }
 }
 #endif

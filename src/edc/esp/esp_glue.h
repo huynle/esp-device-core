@@ -6,6 +6,7 @@
 #include <Preferences.h>
 #include <NetworkClientSecure.h>
 #include <WiFi.h>
+#include <esp_mac.h>
 #include <esp_random.h>
 #include <esp_task_wdt.h>
 #include <esp_timer.h>
@@ -63,7 +64,7 @@ void consolePrintln(IConsoleSink& sink, const std::string& s);
 
 // ---- platform values for a device-info tool ----
 const char* edcResetReasonName();
-void edcFillPlatform(PlatformInfo& p);        // heap, reset reason, WiFi (never a password)
+void edcFillPlatform(PlatformInfo& p);        // heap, reset reason, WiFi (never a password), station MAC, chip
 bool edcTimeValid();                           // SNTP has set the clock
 uint64_t edcEpochNowMs();                      // 0 while the time is not valid
 std::string edcMacSuffix();                    // last 4 hex digits of the MAC, e.g. "1a2b"

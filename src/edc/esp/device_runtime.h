@@ -8,6 +8,7 @@
 #include <memory>
 #include <string>
 #include "edc/console.h"
+#include "edc/device_status.h"
 #include "edc/esp/esp_glue.h"
 #include "edc/esp/mqtt_runtime.h"
 #include "edc/esp/ota_runtime.h"
@@ -60,7 +61,7 @@ public:
     bool apRunning() const { return portal_ && portal_->running(); }
     const char* modeName() const { return modeName_; }
     bool wifiUp() const { return WiFi.status() == WL_CONNECTED; }
-    // fills the generic part of PlatformInfo (heap, WiFi, tunnel, MQTT, reset reason) for a device-info tool
+    // fills the generic part of PlatformInfo (heap, WiFi, MAC, chip, tunnel, MQTT, reset reason, config hash) for a device-info tool
     void fillPlatform(PlatformInfo& p);
 
     // ---- IConsoleHost ----

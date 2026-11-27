@@ -22,6 +22,9 @@ class MqttRuntime {
 public:
     MqttRuntime(const CoreConfig& cfg, HeapWatch& heap) : cfg_(cfg), heap_(heap) {}
     void setHooks(const MqttRuntimeHooks& h) { hooks_ = h; }
+    // The identity keys added to every retained status document (device_status.h). Set by DeviceRuntime before the product builds, kept
+    // apart from the hooks so a product's setHooks() cannot drop it. Null: the product's document goes out as it is.
+    void setIdentity(const std::function<StatusIdentity()>& f) { identity_ = f; }
     // Call every loop pass. `online`: services allowed and WiFi up. `tunnelUp`: the tunnel has its TLS memory first.
     void loop(uint64_t nowMs, bool online, bool tunnelUp);
     // Close MQTT on purpose (a firmware download needs the heap) and keep it closed until hold(false). The retained "online" topic goes to 0.
@@ -38,6 +41,7 @@ private:
     const CoreConfig& cfg_;
     HeapWatch& heap_;
     MqttRuntimeHooks hooks_;
+    std::function<StatusIdentity()> identity_;
     MqttSession session_;
     TelemetryPublisher pub_;
     NetworkClient plain_;
