@@ -135,14 +135,27 @@ size_t SecretScrubber::scrub(char* line, size_t len, size_t cap, bool cut) const
     if (!line || len == 0) return len;
     for (size_t c = 0; c < n_; c++) {
         for (const SettingDef& d : reg().all()) {
-            if (!d.secret || !d.get) continue;
-            const std::string v = d.get(*cfg_[c]);
-            if (v.size() < SECRET_SCRUB_MIN_LEN) continue;
-            len = maskAll(line, len, v);
-            if (cut) len = maskTail(line, len, cap, v);
+            if (!d.secret || (!d.ref && !d.get)) continue;
+            const std::string* v = nullptr;
+            std::string copy;
+            if (d.ref) v = d.ref(*cfg_[c]);                         // no allocation: the core secrets, and products that declare ref
+            else {
+                try { copy = d.get(*cfg_[c]); } catch (...) { return failed(line, cap); }
+                v = &copy;
+            }
+            if (!v || v->size() < SECRET_SCRUB_MIN_LEN) continue;
+            len = maskAll(line, len, *v);
+            if (cut) len = maskTail(line, len, cap, *v);
         }
     }
     return len;
+}
+
+size_t SecretScrubber::failed(char* line, size_t cap) {
+    // the value could not be read (out of memory): it is not known what to mask, so the line is not kept at all
+    const size_t n = strlen(LOG_SCRUB_FAILED_TEXT) < cap ? strlen(LOG_SCRUB_FAILED_TEXT) : cap;
+    memcpy(line, LOG_SCRUB_FAILED_TEXT, n);
+    return n;
 }
 
 // ================================================================ ConsoleLog

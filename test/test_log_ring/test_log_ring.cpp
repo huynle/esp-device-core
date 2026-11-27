@@ -2,6 +2,7 @@
 // marker, printable ASCII only; the line assembler in front of it; and the secret scrubber, end to end with the console and the portal.
 #include <unity.h>
 #include <cstring>
+#include <new>
 #include <string>
 #include <vector>
 #include "edc/console.h"
@@ -263,6 +264,32 @@ void test_a_secret_that_reaches_the_log_is_masked_on_the_way_in() {
     TEST_ASSERT_EQUAL_STRING("[debug] connecting with *** and ***", line(r, 1).c_str());
 }
 
+void test_every_core_secret_has_a_by_reference_accessor_so_masking_allocates_nothing() {
+    CoreConfig c = configured();
+    for (const SettingDef& d : deviceRegistry().all()) {
+        if (!d.secret) continue;
+        TEST_ASSERT_NOT_NULL_MESSAGE(d.ref, d.key);
+        TEST_ASSERT_EQUAL_STRING_MESSAGE(d.get(c).c_str(), d.ref(c)->c_str(), d.key);
+    }
+}
+void test_a_secret_that_cannot_be_read_drops_the_line_instead_of_risking_it() {
+    SettingDef d;
+    d.key = "api_key"; d.nvs_key = "apik"; d.type = SettingType::Str; d.def = ""; d.secret = true;
+    d.get = [](const CoreConfig&) -> std::string { throw std::bad_alloc(); };
+    d.set = [](CoreConfig&, const std::string&) { return true; };
+    TEST_ASSERT_TRUE(deviceRegistry().add(d));
+    CoreConfig c = configured();
+    SecretScrubber s;
+    s.watch(&c);
+    static uint8_t mem[512];
+    LogRing r(mem, sizeof mem);
+    ConsoleLog log(r, &s);
+    const char* l = "[tunnel] out of memory, maybe with a secret in it\n";
+    log.write(l, strlen(l), 0);                                       // must not throw
+    TEST_ASSERT_EQUAL(1, r.count());
+    TEST_ASSERT_EQUAL_STRING(LOG_SCRUB_FAILED_TEXT, line(r, 1).c_str());
+}
+
 // ---- end to end: what the runtime prints for the console and the portal goes through ConsoleLog; no secret may reach the ring ----
 struct Host : IConsoleHost {
     std::string statusText() override { return "device=dev-1a2b fw=1.0 mode=normal\nwifi=connected ip=10.0.0.5 rssi=-60 tunnel=up"; }
@@ -332,6 +359,8 @@ int main() {
     RUN_TEST(test_a_product_secret_is_masked_too);
     RUN_TEST(test_a_cut_line_never_ends_in_the_start_of_a_secret);
     RUN_TEST(test_a_secret_that_reaches_the_log_is_masked_on_the_way_in);
+    RUN_TEST(test_every_core_secret_has_a_by_reference_accessor_so_masking_allocates_nothing);
+    RUN_TEST(test_a_secret_that_cannot_be_read_drops_the_line_instead_of_risking_it);
     RUN_TEST(test_console_and_portal_output_never_puts_a_secret_in_the_ring);
     return UNITY_END();
 }

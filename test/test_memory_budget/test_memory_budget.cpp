@@ -161,7 +161,7 @@ void test_device_logs_of_200_short_lines_stays_inside_the_budget() {
     TEST_ASSERT_TRUE(gRing.count() >= 200);
     expectBudget("device_logs (200 lines)", rpc("tools/call", "{\"name\":\"device_logs\",\"arguments\":{\"lines\":200,\"since\":0}}"), 200 * 30);
 }
-void test_logging_a_line_through_the_scrubber_allocates_only_one_secret_at_a_time() {
+void test_logging_a_line_through_the_scrubber_allocates_nothing() {
     CoreConfig* c;
     {
         mem::Pause p;
@@ -181,11 +181,9 @@ void test_logging_a_line_through_the_scrubber_allocates_only_one_secret_at_a_tim
     const size_t baseline = mem::live;
     log.write(l.data(), l.size(), 0);
     char msg[160];
-    snprintf(msg, sizeof msg, "log one line (3 configs watched): max single %zu B (limit 128), peak extra %zu B (limit 256), %zu allocations",
-             mem::maxSingle, mem::peak - baseline, mem::count);
+    snprintf(msg, sizeof msg, "log one line (3 configs watched, core secrets only): %zu allocations, %zu B (limit 0)", mem::count, mem::peak - baseline);
     TEST_MESSAGE(msg);
-    TEST_ASSERT_TRUE_MESSAGE(mem::maxSingle <= 128, msg);
-    TEST_ASSERT_TRUE_MESSAGE(mem::peak - baseline <= 256, msg);
+    TEST_ASSERT_EQUAL_MESSAGE(0, mem::count, msg);                     // logging must work when the heap is exhausted (the OOM message itself)
     TEST_ASSERT_EQUAL_MESSAGE(baseline, mem::live, "nothing kept");
 }
 void test_bad_alloc_never_escapes_device_logs() {
@@ -343,7 +341,7 @@ int main() {
     RUN_TEST(test_the_registry_itself_is_a_few_pointers_per_tool_and_schemas_are_not_kept);
     RUN_TEST(test_device_logs_of_a_full_ring_of_long_lines_stays_inside_the_budget);
     RUN_TEST(test_device_logs_of_200_short_lines_stays_inside_the_budget);
-    RUN_TEST(test_logging_a_line_through_the_scrubber_allocates_only_one_secret_at_a_time);
+    RUN_TEST(test_logging_a_line_through_the_scrubber_allocates_nothing);
     RUN_TEST(test_bad_alloc_never_escapes_device_logs);
     RUN_TEST(test_bad_alloc_at_any_point_never_escapes_tools_list);
     RUN_TEST(test_bad_alloc_never_escapes_a_streamed_reply);

@@ -31,6 +31,9 @@ struct SettingDef {
     // typed access to the field, in canonical text form (Bool "1"/"0", numbers decimal, Str raw)
     std::string (*get)(const CoreConfig&) = nullptr;
     bool (*set)(CoreConfig&, const std::string&) = nullptr;          // false: the config rejects the text
+    // Optional, Str only: the field itself, by reference. The log scrubber (edc/log_ring.h) uses it to mask a secret without allocating;
+    // a secret without it is read through `get` (one allocation per log line and config).
+    const std::string* (*ref)(const CoreConfig&) = nullptr;
     void (*validate)(const CoreConfig&, std::vector<std::string>& errors) = nullptr;   // append "<key>: <why>" (never the value)
     std::string (*show)(const CoreConfig&) = nullptr;                // text for the console `show`; null: the raw value (masked for secrets)
     void (*json)(const CoreConfig&, JsonObject out) = nullptr;       // fields for the portal /status; null: "<key>": value (masked for secrets)

@@ -21,7 +21,8 @@ bool toU32(const std::string& t, uint32_t& out) {
 
 // ---- core field access, canonical text ----
 // statements: they assign BOTH accessors of the local `d`
-#define STR_FIELD(F) d.get = [](const CoreConfig& c) { return c.F; }; d.set = [](CoreConfig& c, const std::string& v) { c.F = v; return true; }
+#define STR_FIELD(F) d.get = [](const CoreConfig& c) { return c.F; }; d.set = [](CoreConfig& c, const std::string& v) { c.F = v; return true; }; \
+    d.ref = [](const CoreConfig& c) { return &c.F; }
 #define BOOL_FIELD(F) d.get = [](const CoreConfig& c) { return std::string(c.F ? "1" : "0"); }; d.set = [](CoreConfig& c, const std::string& v) { c.F = v == "1"; return true; }
 #define NUM_FIELD(F, T) d.get = [](const CoreConfig& c) { return u(c.F); }; d.set = [](CoreConfig& c, const std::string& v) { c.F = (T)strtoul(v.c_str(), nullptr, 10); return true; }
 

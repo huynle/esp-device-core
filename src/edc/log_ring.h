@@ -21,6 +21,7 @@ constexpr const char* LOG_TRUNC_MARKER = " [...]";          // the end of a line
 constexpr size_t LOG_ENTRY_HEADER_BYTES = 10;               // seq (4) + ms (4) + length (2) per stored line
 constexpr size_t SECRET_SCRUB_MIN_LEN = 4;                  // shorter secret values are not searched for (they would mask ordinary text)
 constexpr const char* SECRET_MASK = "***";
+constexpr const char* LOG_SCRUB_FAILED_TEXT = "[log line dropped: a secret could not be read to mask it]";
 
 class LogRing {
 public:
@@ -62,6 +63,7 @@ public:
     size_t scrub(char* line, size_t len, size_t cap, bool cut) const;
 
 private:
+    static size_t failed(char* line, size_t cap);
     const ConfigRegistry& reg() const { return reg_ ? *reg_ : deviceRegistry(); }
     const ConfigRegistry* reg_;
     const CoreConfig* cfg_[kMaxConfigs] = {nullptr, nullptr, nullptr, nullptr};
