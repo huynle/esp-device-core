@@ -14,6 +14,8 @@
 #include <string>
 #include "edc/config_store.h"
 #include "edc/console_out.h"
+#include "edc/crash_record.h"
+#include "edc/log_ring.h"
 #include "edc/device_config.h"
 #include "edc/edc_config.h"
 #include "edc/platform_info.h"
@@ -60,7 +62,20 @@ public:
     uint64_t nowMs() override;
     bool connected() override;
 };
-void consolePrintln(IConsoleSink& sink, const std::string& s);
+void consolePrintln(IConsoleSink& sink, const std::string& s);   // logged (the ring) + chunked
+
+// ---- the console log ring (edc/log_ring.h): everything printed through these is also kept for the device_logs tool, with every secret
+// of the watched configurations masked. Products print with edcLog() (a Print: print, println, printf) instead of Serial. ----
+ConsoleLog& edcConsoleLog();                   // the device's log: a static ring of EDC_LOG_RING_BYTES, a mutex around it
+SecretScrubber& edcSecretScrubber();           // the runtime watches the boot, console and portal configurations
+Print& edcLog();                               // Serial (through the chunked writer) + the ring
+void edcConsoleWrite(IConsoleSink& sink, const char* p, size_t n);          // the same, for raw bytes
+void edcConsoleWriteUnlogged(IConsoleSink& sink, const char* p, size_t n);  // Serial only: the "> " prompt
+
+// ---- crash record (edc/crash_record.h) in RTC no-init memory, written by the panic hook ----
+// Call once, first thing in setup (DeviceRuntime does): reads and clears what the previous boot left, then installs the hook for this one.
+void edcCrashBegin(const char* fwVersion);
+const CrashReport& edcLastCrash();             // what the previous boot died of (present == false: it did not crash)
 
 // ---- platform values for a device-info tool ----
 const char* edcResetReasonName();

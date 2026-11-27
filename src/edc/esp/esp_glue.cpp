@@ -48,9 +48,59 @@ uint64_t SerialSink::nowMs() { return (uint64_t)(esp_timer_get_time() / 1000); }
 bool SerialSink::connected() { return (bool)Serial; }
 
 void consolePrintln(IConsoleSink& sink, const std::string& s) {
-    consoleWriteAll(sink, s.data(), s.size());
-    consoleWriteAll(sink, "\r\n", 2);
+    edcConsoleWrite(sink, s.data(), s.size());
+    edcConsoleWrite(sink, "\r\n", 2);
 }
+
+// ---------------------------------------------------------------- the console log ring
+namespace {
+uint8_t gRingMem[LOG_RING_BYTES];                             // static: about 4 KB of BSS, never the heap
+StaticSemaphore_t gLogMutexMem;
+SemaphoreHandle_t logMutex() {
+    static SemaphoreHandle_t m = xSemaphoreCreateRecursiveMutexStatic(&gLogMutexMem);
+    return m;
+}
+void logLock(void*) { xSemaphoreTakeRecursive(logMutex(), portMAX_DELAY); }
+void logUnlock(void*) { xSemaphoreGiveRecursive(logMutex()); }
+uint32_t logMs() { return (uint32_t)(esp_timer_get_time() / 1000); }
+
+class EdcLogPrint : public Print {
+public:
+    size_t write(uint8_t c) override { return write(&c, 1); }
+    size_t write(const uint8_t* p, size_t n) override {
+        edcConsoleWrite(sink_, (const char*)p, n);
+        return n;
+    }
+private:
+    SerialSink sink_;
+};
+} // namespace
+
+SecretScrubber& edcSecretScrubber() {
+    static SecretScrubber s;
+    return s;
+}
+
+ConsoleLog& edcConsoleLog() {
+    static LogRing ring(gRingMem, sizeof gRingMem);
+    static ConsoleLog log(ring, &edcSecretScrubber());
+    static const bool locked = (log.setLock(logLock, logUnlock, nullptr), true);   // once, before the first use
+    (void)locked;
+    return log;
+}
+
+Print& edcLog() {
+    static EdcLogPrint p;
+    return p;
+}
+
+void edcConsoleWrite(IConsoleSink& sink, const char* p, size_t n) {
+    if (!p || !n) return;
+    if (!xPortInIsrContext()) edcConsoleLog().write(p, n, logMs());   // the ring first: kept even when no terminal is attached
+    consoleWriteAll(sink, p, n);
+}
+
+void edcConsoleWriteUnlogged(IConsoleSink& sink, const char* p, size_t n) { consoleWriteAll(sink, p, n); }
 
 // ---------------------------------------------------------------- platform
 const char* edcResetReasonName() {

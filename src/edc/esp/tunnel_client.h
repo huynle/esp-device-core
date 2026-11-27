@@ -19,7 +19,7 @@ public:
 
     void loop(uint64_t now, bool allowed) {
         if (!allowed) { if (state_ != State::Idle) dropConnection(now, 0, 0, false); return; }
-        if (policy_.stopped()) { if (!announcedStop_) { announcedStop_ = true; Serial.println("[tunnel] token revoked by the gateway (close 4003); not reconnecting until reboot or reconfiguration"); } return; }
+        if (policy_.stopped()) { if (!announcedStop_) { announcedStop_ = true; edcLog().println("[tunnel] token revoked by the gateway (close 4003); not reconnecting until reboot or reconfiguration"); } return; }
         switch (state_) {
             case State::Idle:
                 if (policy_.mayConnect(now)) connect(now);
@@ -68,7 +68,7 @@ private:
         }
         state_ = State::Idle;
         broken_ = false;
-        Serial.printf("[tunnel] disconnected (close=%u http=%d), retry in %u ms\n", (unsigned)closeCode, httpStatus, (unsigned)policy_.lastDelayMs());
+        edcLog().printf("[tunnel] disconnected (close=%u http=%d), retry in %u ms\n", (unsigned)closeCode, httpStatus, (unsigned)policy_.lastDelayMs());
     }
 
     void connect(uint64_t now) {
@@ -79,7 +79,7 @@ private:
         IPAddress ip;
         if (!WiFi.hostByName(host, ip)) {
             policy_.onDisconnected(now, 0, 0);
-            Serial.printf("[tunnel] DNS lookup of %s failed, retry in %u ms\n", host, (unsigned)policy_.lastDelayMs());
+            edcLog().printf("[tunnel] DNS lookup of %s failed, retry in %u ms\n", host, (unsigned)policy_.lastDelayMs());
             return;
         }
         esp_task_wdt_reset();
@@ -87,7 +87,7 @@ private:
             WiFiClient probe;
             if (!probe.connect(ip, cfg_.gateway_port, 3000)) {
                 policy_.onDisconnected(now, 0, 0);
-                Serial.printf("[tunnel] gateway %s (%s) not reachable on TCP %u (timeout): check firewall/VLAN; retry in %u ms\n",
+                edcLog().printf("[tunnel] gateway %s (%s) not reachable on TCP %u (timeout): check firewall/VLAN; retry in %u ms\n",
                               host, ip.toString().c_str(), (unsigned)cfg_.gateway_port, (unsigned)policy_.lastDelayMs());
                 esp_task_wdt_reset();
                 return;
@@ -96,14 +96,14 @@ private:
         }
         esp_task_wdt_reset();
         edcTlsForTunnel(tls_, 8);
-        Serial.printf("[tunnel] connecting to %s:%u\n", cfg_.gateway_host.c_str(), (unsigned)cfg_.gateway_port);
+        edcLog().printf("[tunnel] connecting to %s:%u\n", cfg_.gateway_host.c_str(), (unsigned)cfg_.gateway_port);
         esp_task_wdt_delete(nullptr);                          // the handshake blocks inside mbedTLS (bounded by setTimeout)
         bool tlsOk = tls_.connect(host, cfg_.gateway_port);
         esp_task_wdt_add(nullptr);
         esp_task_wdt_reset();
         if (!tlsOk) {
             policy_.onDisconnected(now, 0, 0);
-            Serial.printf("[tunnel] TLS connect failed, retry in %u ms\n", (unsigned)policy_.lastDelayMs());
+            edcLog().printf("[tunnel] TLS connect failed, retry in %u ms\n", (unsigned)policy_.lastDelayMs());
             return;
         }
         uint8_t raw[16];
@@ -144,7 +144,7 @@ private:
         connects_++;
         state_ = State::Open;
         lastRxMs_ = now;
-        Serial.println("[tunnel] connected");
+        edcLog().println("[tunnel] connected");
         decoder_.feed((const uint8_t*)hs_.data() + used, hs_.size() - used);
         hs_.clear();
         pumpOpen(now);
@@ -155,7 +155,7 @@ private:
             pumpOpenInner(now);
         } catch (const std::bad_alloc&) {
             // out of memory while receiving/decoding: never terminate, reconnect (the gateway re-sends what it needs)
-            Serial.printf("[tunnel] out of memory (heap=%u largest=%u), reconnecting\n", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
+            edcLog().printf("[tunnel] out of memory (heap=%u largest=%u), reconnecting\n", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap());
             dropConnection(now, 0, 0);
         }
     }
@@ -192,7 +192,7 @@ private:
         if (state_ != State::Open) return;
         if (broken_ || !tls_.connected()) { dropConnection(now, 0, 0); return; }
         if (now - lastPingMs_ >= 30000) { lastPingMs_ = now; sendControl(ws::OP_PING, ""); }
-        if (now - lastRxMs_ > 100000) { Serial.println("[tunnel] no traffic for 100 s, reconnecting"); dropConnection(now, 0, 0); }
+        if (now - lastRxMs_ > 100000) { edcLog().println("[tunnel] no traffic for 100 s, reconnecting"); dropConnection(now, 0, 0); }
     }
 
     const CoreConfig& cfg_;

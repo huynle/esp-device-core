@@ -2,7 +2,7 @@
 #if defined(ARDUINO)
 
 void MqttRuntime::say(const std::string& s) {
-    if (hooks_.log) hooks_.log(s); else Serial.println(s.c_str());
+    if (hooks_.log) hooks_.log(s); else edcLog().println(s.c_str());
 }
 
 void MqttRuntime::stopClients() { client_.disconnect(); tls_.stop(); plain_.stop(); }
@@ -45,7 +45,7 @@ void MqttRuntime::connect(uint64_t now) {
     topicOnline_ = mqttTopic(cfg_, "online");
     const char* user = cfg_.mqtt_user.empty() ? nullptr : cfg_.mqtt_user.c_str();
     const char* pass = cfg_.mqtt_user.empty() ? nullptr : cfg_.mqtt_pass.c_str();
-    Serial.printf("[mqtt] connecting (%s)\n", mqttTransportLabel(plan).c_str());
+    edcLog().printf("[mqtt] connecting (%s)\n", mqttTransportLabel(plan).c_str());
     esp_task_wdt_delete(nullptr);                                        // the TLS handshake blocks inside mbedTLS (bounded by setTimeout)
     const bool ok = client_.connect(cfg_.device_name.c_str(), user, pass, topicOnline_.c_str(), 1, true, "0");
     esp_task_wdt_add(nullptr);

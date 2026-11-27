@@ -1,6 +1,7 @@
 // esp-device-core minimal example: a toy "lamp". It shows what a product writes: its settings, its tools, its telemetry, its OTA policy, and the
 // DeviceHooks that plug them into the runtime. WiFi, the setup portal, the gateway tunnel, MQTT, signed OTA, the console and the watchdog are the
-// library's. Provision it over the USB console (`wifi`, `gateway`, `token`, `save`, `reboot`) or the setup AP.
+// library's, and so are the device_logs tool (the console log ring) and the crash record (last_crash). Provision it over the USB console
+// (`wifi`, `gateway`, `token`, `save`, `reboot`) or the setup AP.
 #include <Arduino.h>
 #include "edc/config_registry.h"
 #include "edc/esp/device_runtime.h"
@@ -34,6 +35,7 @@ static void registerLamp() {
     b.remote_settable = false;                                  // opt in per setting; never for secrets or safety settings (add() refuses)
     b.get = [](const CoreConfig& c) { return std::to_string(L(c).brightness); };
     b.set = [](CoreConfig& c, const std::string& v) { L(c).brightness = (uint16_t)strtoul(v.c_str(), nullptr, 10); return true; };
+    // a secret string setting would also set b.ref (the field by reference) so the log scrubber masks it without allocating
     deviceRegistry().add(b);
 }
 
@@ -42,6 +44,7 @@ static uint16_t gLevel = 0;
 static std::vector<Prop> lampSetProps(void*) { return {propInt("percent", true, "Brightness in percent.", 0, 100)}; }
 static void lampSetRun(void*, ToolCall& call) {
     gLevel = (uint16_t)call.args["percent"].as<int>();
+    edcLog().printf("[lamp] level %u%%\n", (unsigned)gLevel);        // edcLog(), not Serial: the line is also kept for device_logs
     call.doc()["percent"] = gLevel;
     call.reply();
 }

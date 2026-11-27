@@ -1,6 +1,7 @@
 #include "edc/esp/device_runtime.h"
 #if defined(ARDUINO)
 #include <ESPmDNS.h>
+#include "edc/log_tools.h"
 
 DeviceRuntime::DeviceRuntime(const char* fwVersion, const DeviceBoard& board, IConfigStore& store, CoreConfig& boot, CoreConfig& work,
                              CoreConfig& portal, const DeviceHooks& hooks)
@@ -10,6 +11,7 @@ void DeviceRuntime::attachMcp(McpServer& mcp, IPlatformInfo* platform, size_t mi
     mcp.setInstanceName(boot_.device_name);
     if (platform) mcp.setPlatform(platform);
     mcp.setHeapGuard([]() { return (size_t)ESP.getMaxAllocHeap(); }, minFreeBlock);       // 503 instead of an out-of-memory abort
+    addDeviceLogsTool(mcp, edcConsoleLog());                                              // every product gets device_logs
     session_.reset(new TunnelSession(mcp, [this](const std::string& f) { tunnel_.sendText(f); }));
     tunnel_.setSession(session_.get());
 }
@@ -31,14 +33,21 @@ void DeviceRuntime::fillPlatform(PlatformInfo& p) {
     p.gateway_host = boot_.gateway_host;
     p.mqtt_enabled = boot_.mqtt_enabled;
     p.mqtt = mqtt_.session().stats();
+    char crash[CRASH_JSON_MAX_BYTES];
+    p.last_crash = crashReportJson(edcLastCrash(), crash, sizeof crash) ? crash : "null";
+    p.last_crash_summary = crashReportSummaryJson(edcLastCrash(), crash, sizeof crash) ? crash : "null";
 }
 
 void DeviceRuntime::setup() { setup(nullptr); }
 
 void DeviceRuntime::setup(const std::function<void(CoreConfig&)>& seedFirstBoot) {
     slug_ = deviceRegistry().profile().slug;
+    edcCrashBegin(fwVersion_);                                 // first: read (and clear) what the previous boot died of, arm the panic hook
     Serial.begin(115200);
     Serial.setTxTimeoutMs(10);                                 // short, bounded waits per chunk; consoleWriteAll() handles long output
+    edcSecretScrubber().watch(&boot_);                         // no value of a secret setting in any of the three copies reaches the log ring
+    edcSecretScrubber().watch(&work_);
+    edcSecretScrubber().watch(&portalCfg_);
     esp_task_wdt_config_t twdt = {.timeout_ms = board_.watchdogMs, .idle_core_mask = 0, .trigger_panic = true};
     if (esp_task_wdt_reconfigure(&twdt) != ESP_OK) esp_task_wdt_init(&twdt);
     esp_task_wdt_add(nullptr);
@@ -61,7 +70,10 @@ void DeviceRuntime::setup(const std::function<void(CoreConfig&)>& seedFirstBoot)
 
     if (hooks_.build) hooks_.build();                          // the product: controller, MCP server, telemetry, OTA identity
 
-    Serial.printf("\n[boot] %s fw %s - type 'help' on this console\n> ", boot_.device_name.c_str(), fwVersion_);
+    const CrashReport& crash = edcLastCrash();
+    if (crash.present) edcLog().printf("[crash] the previous boot ended in a crash: %s\n", crashReportLine(crash).c_str());
+    edcLog().printf("\n[boot] %s fw %s - type 'help' on this console\n", boot_.device_name.c_str(), fwVersion_);
+    edcConsoleWriteUnlogged(sink_, "> ", 2);
 }
 
 std::string DeviceRuntime::otaCommand(const std::string& sub, const std::string& arg) {
@@ -88,11 +100,12 @@ std::string DeviceRuntime::statusText() {
     const std::string id = p.wifi_mac_valid ? formatMac(p.wifi_mac) : std::string("unknown");
     snprintf(b, sizeof b, "\nid=%s config=%s chip=%s", id.c_str(), p.config_hash.c_str(), p.chip.c_str());
     out += b;
+    out += "\nlast_crash=" + crashReportLine(edcLastCrash());
     return out;
 }
 
 void DeviceRuntime::doFactoryReset() {
-    Serial.println("[factory-reset] output OFF, erasing configuration");
+    edcLog().println("[factory-reset] output OFF, erasing configuration");
     if (hooks_.beforeFactoryReset) hooks_.beforeFactoryReset();     // verified OFF sequence, best effort
     store_.erase();
     delay(200);
@@ -105,7 +118,7 @@ void DeviceRuntime::serviceConsole() {
         if (r == LineBuffer::Result::None) continue;
         std::string out = r == LineBuffer::Result::Overflow ? "error: line too long (max 256 characters); ignored" : console_->handle(line_.line());
         if (!out.empty()) consolePrintln(sink_, out);
-        consoleWriteAll(sink_, "> ", 2);
+        edcConsoleWriteUnlogged(sink_, "> ", 2);
     }
 }
 
@@ -120,12 +133,12 @@ void DeviceRuntime::loop() {
     // ---- button ----
     if (board_.buttonPin >= 0) {
         ButtonEvent be = button_.update(digitalRead(board_.buttonPin) == LOW, now);
-        if (be == ButtonEvent::PortalRequest) { portalRequest_ = true; Serial.println("[button] setup AP requested"); }
+        if (be == ButtonEvent::PortalRequest) { portalRequest_ = true; edcLog().println("[button] setup AP requested"); }
         if (be == ButtonEvent::FactoryReset) factoryReset_ = true;
     }
 
     if (factoryReset_) doFactoryReset();
-    if (rebootAtMs_ && now >= rebootAtMs_) { Serial.println("[boot] rebooting"); delay(100); ESP.restart(); }
+    if (rebootAtMs_ && now >= rebootAtMs_) { edcLog().println("[boot] rebooting"); delay(100); ESP.restart(); }
 
     // ---- mode ----
     WifiState ws = WiFi.status() == WL_CONNECTED ? WifiState::Connected : (staStarted_ ? WifiState::Connecting : WifiState::Disconnected);
@@ -177,7 +190,7 @@ void DeviceRuntime::loop() {
                  WiFi.status() == WL_CONNECTED, portal_->running(), tunnel_.isOpen(), middle.c_str(), (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMaxAllocHeap(),
                  (unsigned)heap_.minLargestBlock(), (unsigned)ESP.getMinFreeHeap(), (unsigned)mqtt_.session().stats().sheds,
                  mqtt_.session().statusText(now).c_str(), otaSuffix);
-        consoleWriteAll(sink_, line, strlen(line));            // may exceed the 256 B CDC ring (long MQTT reason)
+        edcConsoleWrite(sink_, line, strlen(line));            // may exceed the 256 B CDC ring (long MQTT reason); kept in the log ring
     }
     delay(2);
 }

@@ -10,13 +10,13 @@ bool SetupPortal::pinValid(const std::string& p) {
 void SetupPortal::start() {
     if (running_) return;
     WiFi.mode(WIFI_AP_STA);
-    if (!pinValid(cfg_.setup_pin)) { Serial.println("[portal] invalid setup pin; AP not started"); return; }
+    if (!pinValid(cfg_.setup_pin)) { edcLog().println("[portal] invalid setup pin; AP not started"); return; }
     WiFi.softAP(ssid_.c_str(), cfg_.setup_pin.c_str(), 1, 0, 2);          // WPA2, password = setup pin, max 2 stations
     dns_.start(53, "*", WiFi.softAPIP());                                  // captive DNS
     server_.begin();
     running_ = true;
     nextScanMs_ = 0;
-    Serial.printf("[portal] setup AP '%s' open on %s\n", ssid_.c_str(), WiFi.softAPIP().toString().c_str());
+    edcLog().printf("[portal] setup AP '%s' open on %s\n", ssid_.c_str(), WiFi.softAPIP().toString().c_str());
 }
 
 void SetupPortal::stop() {
@@ -27,7 +27,7 @@ void SetupPortal::stop() {
     WiFi.softAPdisconnect(true);
     WiFi.mode(WIFI_STA);
     running_ = false;
-    Serial.println("[portal] setup AP closed");
+    edcLog().println("[portal] setup AP closed");
 }
 
 uint32_t SetupPortal::service(uint64_t now) {

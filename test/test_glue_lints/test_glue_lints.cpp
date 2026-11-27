@@ -37,7 +37,8 @@ static size_t countOf(const std::string& s, const std::string& sub) {
 
 // ---------------------------------------------------------------- the glue exists and is readable from the project dir
 void test_the_glue_sources_are_found() {
-    for (const char* f : {"esp_glue.cpp", "esp_glue.h", "tunnel_client.h", "mqtt_runtime.cpp", "setup_portal.cpp", "ota_runtime.cpp", "device_runtime.cpp"})
+    for (const char* f : {"esp_glue.cpp", "esp_glue.h", "tunnel_client.h", "mqtt_runtime.cpp", "setup_portal.cpp", "ota_runtime.cpp", "device_runtime.cpp",
+                          "crash_glue.cpp"})
         TEST_ASSERT_TRUE_MESSAGE(!glue(f).empty(), f);
 }
 
@@ -100,8 +101,11 @@ void test_console_output_uses_the_chunked_writer_and_the_tx_timeout_is_never_zer
     const std::string r = glue("device_runtime.cpp");
     TEST_ASSERT_FALSE_MESSAGE(has(r, "setTxTimeoutMs(0)"), "a 0 ms TX timeout drops everything past the 256 B CDC ring");
     TEST_ASSERT_TRUE(has(r, "setTxTimeoutMs(10)"));
-    TEST_ASSERT_TRUE(has(r, "consoleWriteAll("));
+    TEST_ASSERT_TRUE_MESSAGE(has(r, "edcConsoleWrite(sink_, line, strlen(line))"), "the 5 s line: chunked, and kept in the log ring");
     TEST_ASSERT_TRUE(has(r, "consolePrintln(sink_, out)"));
+    const std::string g = glue("esp_glue.cpp");
+    const size_t w = g.find("void edcConsoleWrite(");
+    TEST_ASSERT_TRUE(w != std::string::npos && g.find("consoleWriteAll(sink, p, n)", w) != std::string::npos);
     TEST_ASSERT_FALSE_MESSAGE(has(r, "Serial.println(out.c_str())"), "console command output must use the chunked writer");
 }
 void test_the_status_lines_show_min_block_and_sheds() {
@@ -135,25 +139,89 @@ void test_the_watchdog_is_fed_around_blocking_handshakes() {
 }
 
 // ---------------------------------------------------------------- secrets
-void test_no_glue_file_prints_or_logs_a_secret() {
+// Every call that prints or formats text, in the glue and in the pure code: a secret field may be handed to the network code, never to one of these.
+void test_no_source_file_prints_logs_or_formats_a_secret() {
     std::vector<std::string> files = filesIn("src/edc/esp");
-    TEST_ASSERT_TRUE(files.size() >= 8);
+    TEST_ASSERT_TRUE(files.size() >= 9);
+    for (const auto& f : filesIn("src/edc")) if (f.size() > 4 && f.compare(f.size() - 4, 4, ".cpp") == 0) files.push_back(f);
+    TEST_ASSERT_TRUE(files.size() >= 30);
+    size_t calls = 0;
     for (const auto& f : files) {
         const std::string s = readFile(f);
-        // a secret may be handed to the network code, never to a log call
-        for (const char* call : {"Serial.print", "Serial.printf", "Serial.println"}) {
+        for (const char* call : {"Serial.print", "edcLog()", "printf(", "consolePrintln(", "edcConsoleWrite(", "consoleWriteAll(", "say("}) {
             size_t at = 0;
             while ((at = s.find(call, at)) != std::string::npos) {
                 const size_t end = s.find(';', at);
                 const std::string stmt = s.substr(at, end - at);
-                for (const char* secret : {"tunnel_token", "wifi_pass", "mqtt_pass", "ota_password", "setup_pin"})
+                for (const char* secret : {"tunnel_token", "wifi_pass", "mqtt_pass", "ota_password", "setup_pin", "SECRET"})
                     TEST_ASSERT_FALSE_MESSAGE(has(stmt, secret), (f + ": " + stmt).c_str());
+                calls++;
                 at = end;
             }
         }
     }
+    TEST_ASSERT_TRUE_MESSAGE(calls > 60, "the lint really sees the print calls");
     const std::string t = glue("tunnel_client.h");
     TEST_ASSERT_TRUE_MESSAGE(has(t, "req.assign(req.size(), '\\0')"), "the handshake request (it carries the token) is wiped after sending");
+}
+
+// ---------------------------------------------------------------- the console log ring and device_logs
+void test_every_glue_line_goes_through_the_log_ring() {
+    for (const auto& f : filesIn("src/edc/esp")) {
+        const std::string s = readFile(f);
+        TEST_ASSERT_FALSE_MESSAGE(has(s, "Serial.print"), (f + ": print with edcLog(), so the line reaches the ring (device_logs)").c_str());
+        TEST_ASSERT_FALSE_MESSAGE(has(s, "log_e(") || has(s, "log_i(") || has(s, "ESP_LOG"), (f + ": the core log bypasses the ring").c_str());
+    }
+    const std::string r = glue("device_runtime.cpp");
+    TEST_ASSERT_EQUAL_MESSAGE(2, countOf(r, "edcConsoleWriteUnlogged("), "only the \"> \" prompt bypasses the ring");
+    TEST_ASSERT_EQUAL(2, countOf(r, "edcConsoleWriteUnlogged(sink_, \"> \", 2)"));
+    const std::string g = glue("esp_glue.cpp");
+    TEST_ASSERT_TRUE_MESSAGE(has(g, "uint8_t gRingMem[LOG_RING_BYTES]"), "the ring is a static array, never the heap");
+    TEST_ASSERT_FALSE(has(g, "new LogRing"));
+    TEST_ASSERT_TRUE_MESSAGE(has(g, "log.setLock(logLock, logUnlock"), "a mutex around the ring: the loop and other tasks may print");
+    TEST_ASSERT_TRUE_MESSAGE(has(g, "xSemaphoreCreateRecursiveMutexStatic"), "a static mutex (no heap)");
+    TEST_ASSERT_TRUE_MESSAGE(has(g, "static ConsoleLog log(ring, &edcSecretScrubber())"), "the ring is always behind the secret scrubber");
+    TEST_ASSERT_TRUE_MESSAGE(has(g, "edcConsoleWrite(sink, s.data(), s.size())"), "console replies are logged (masked)");
+}
+void test_the_runtime_masks_all_three_configs_and_registers_device_logs_for_every_product() {
+    const std::string r = glue("device_runtime.cpp");
+    const size_t setup = r.find("void DeviceRuntime::setup(const std::function");
+    const size_t build = r.find("hooks_.build()", setup);
+    for (const char* w : {"edcSecretScrubber().watch(&boot_)", "edcSecretScrubber().watch(&work_)", "edcSecretScrubber().watch(&portalCfg_)"}) {
+        const size_t at = r.find(w, setup);
+        TEST_ASSERT_TRUE_MESSAGE(at != std::string::npos && at < build, w);
+    }
+    const size_t attach = r.find("void DeviceRuntime::attachMcp(");
+    const size_t logs = r.find("addDeviceLogsTool(mcp, edcConsoleLog())", attach);
+    TEST_ASSERT_TRUE_MESSAGE(logs != std::string::npos && logs < r.find("tunnel_.setSession(", attach), "device_logs is the runtime's, for every product");
+}
+
+// ---------------------------------------------------------------- the crash record
+void test_the_crash_record_lives_in_rtc_noinit_and_the_hook_is_armed_first_in_setup() {
+    const std::string c = glue("crash_glue.cpp");
+    TEST_ASSERT_TRUE(has(c, "RTC_NOINIT_ATTR CrashRecord gRtcCrash"));
+    TEST_ASSERT_TRUE(has(c, "set_arduino_panic_handler(panicHook, nullptr)"));
+    TEST_ASSERT_TRUE_MESSAGE(has(c, "crashReportFromBoot(gRtcCrash, edcResetReasonName())"), "read once at boot, then cleared (pure, tested)");
+    const size_t hook = c.find("void panicHook(");
+    const size_t end = c.find("\n}\n", hook);
+    TEST_ASSERT_TRUE(hook != std::string::npos && end != std::string::npos);
+    const std::string body = c.substr(hook, end - hook);
+    for (const char* banned : {"new ", "malloc", "std::string", "edcLog", "Serial", "printf", "Semaphore"})
+        TEST_ASSERT_FALSE_MESSAGE(has(body, banned), (std::string("the panic hook must not use ") + banned).c_str());
+    TEST_ASSERT_TRUE(has(body, "crashRecordWrite(gRtcCrash, c)"));
+    const std::string r = glue("device_runtime.cpp");
+    const size_t setup = r.find("void DeviceRuntime::setup(const std::function");
+    const size_t begin = r.find("edcCrashBegin(fwVersion_)", setup);
+    TEST_ASSERT_TRUE_MESSAGE(begin != std::string::npos && begin < r.find("Serial.begin(", setup) && begin < r.find("hooks_.boardInit()", setup),
+                             "armed before anything the product does");
+    TEST_ASSERT_TRUE(has(r, "p.last_crash = crashReportJson(edcLastCrash()"));
+    TEST_ASSERT_TRUE(has(r, "p.last_crash_summary = crashReportSummaryJson(edcLastCrash()"));
+    TEST_ASSERT_TRUE_MESSAGE(has(r, "\"\\nlast_crash=\" + crashReportLine(edcLastCrash())"), "console status");
+    TEST_ASSERT_TRUE_MESSAGE(has(r, "[crash] the previous boot ended in a crash: %s"), "a boot line, so device_logs has it too");
+}
+void test_the_example_links_the_panic_hook() {
+    TEST_ASSERT_TRUE_MESSAGE(has(readFile("examples/minimal/platformio.ini"), "-Wl,--wrap=esp_panic_handler"),
+                             "without it the Arduino core never calls the hook (crashes are then reported from the reset reason only)");
 }
 
 // ---------------------------------------------------------------- the library is generic: nothing of any product or private deployment in it
@@ -217,7 +285,11 @@ int main() {
     RUN_TEST(test_the_status_lines_show_min_block_and_sheds);
     RUN_TEST(test_the_heap_watermark_is_sampled_every_loop_before_the_product_and_right_after_the_mqtt_handshake);
     RUN_TEST(test_the_watchdog_is_fed_around_blocking_handshakes);
-    RUN_TEST(test_no_glue_file_prints_or_logs_a_secret);
+    RUN_TEST(test_no_source_file_prints_logs_or_formats_a_secret);
+    RUN_TEST(test_every_glue_line_goes_through_the_log_ring);
+    RUN_TEST(test_the_runtime_masks_all_three_configs_and_registers_device_logs_for_every_product);
+    RUN_TEST(test_the_crash_record_lives_in_rtc_noinit_and_the_hook_is_armed_first_in_setup);
+    RUN_TEST(test_the_example_links_the_panic_hook);
     RUN_TEST(test_no_private_or_product_specific_names_in_the_library);
     RUN_TEST(test_the_status_publish_adds_the_identity_inside_one_packet);
     RUN_TEST(test_the_runtime_gives_mqtt_the_identity_before_the_product_builds);

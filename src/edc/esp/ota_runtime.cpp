@@ -14,7 +14,7 @@ void OtaRuntime::begin(const OtaRuntimeInit& in, uint64_t nowMs) {
     if (!parseOtaAuto(in.cfg->ota_auto.c_str(), mode)) mode = OtaAutoMode::Off;     // validated at load; belt and braces
     service_->setAuto(mode, in.cfg->ota_interval_h);
     service_->begin(nowMs);
-    Serial.printf("[ota] fw %s, channel %s, auto %s every %u h\n", in.version, in.cfg->ota_channel.c_str(), otaAutoName(mode), (unsigned)in.cfg->ota_interval_h);
+    edcLog().printf("[ota] fw %s, channel %s, auto %s every %u h\n", in.version, in.cfg->ota_channel.c_str(), otaAutoName(mode), (unsigned)in.cfg->ota_interval_h);
 }
 
 void LanOta::service(const CoreConfig& cfg, bool online, const std::function<void()>& onStart) {
