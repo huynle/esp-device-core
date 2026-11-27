@@ -19,6 +19,7 @@ struct FakeOtaEngine : IOtaEngine {
     std::string availableVersion = "0.4.1";   // what check() finds
     std::string shown;                         // what status() reports as available
     std::string slot = "app0";
+    std::string current = TEST_FW_VERSION;     // what status() reports as running
     fota::Reason checkResult = fota::Reason::none;
     fota::Reason updateResult = fota::Reason::none;
     fota::Reason lastCheck = fota::Reason::none;
@@ -71,7 +72,7 @@ struct FakeOtaEngine : IOtaEngine {
         return fota::Reason::none;
     }
     fota::OtaStatus status() const override {
-        return fota::OtaStatus{TEST_FW_VERSION, slot.c_str(), state, last, shown.c_str(), lastCheck, progress, total, false, 0, &rejected};
+        return fota::OtaStatus{current.c_str(), slot.c_str(), state, last, shown.c_str(), lastCheck, progress, total, false, 0, &rejected};
     }
     fota::State currentState() const override { return state; }
 };

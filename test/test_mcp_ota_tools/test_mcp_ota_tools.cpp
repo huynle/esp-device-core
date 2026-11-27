@@ -129,6 +129,15 @@ void test_ota_tools_without_a_service_report_ota_unavailable() {
     call(u, "ota_update", "{\"version\":\"0.4.1\"}");
     TEST_ASSERT_EQUAL_STRING("ota_unavailable", errTool(u)["code"].as<const char*>());
 }
+void test_ota_status_passes_a_worst_case_sized_status_through() {
+    FakeOta f; T->setApi(&f);
+    f.status = "{\"device_id\":\"a0:b1:c2:d3:e4:f5\",\"pad\":\"" + std::string(OTA_STATUS_JSON_MAX - 64, 'p') + "\"}";
+    TEST_ASSERT_TRUE(f.status.size() > 768);                            // larger than the 0.5.0 buffer
+    Resp r;
+    call(r, "ota_status");
+    JsonObject o = okTool(r);
+    TEST_ASSERT_EQUAL_STRING("a0:b1:c2:d3:e4:f5", o["device_id"].as<const char*>());
+}
 void test_ota_status_that_does_not_fit_is_an_error_not_a_truncated_document() {
     FakeOta f; f.status = std::string(2000, 'x'); T->setApi(&f);
     Resp r;
@@ -291,6 +300,7 @@ int main() {
     RUN_TEST(test_ota_tools_are_listed_with_the_documented_schemas_and_annotations);
     RUN_TEST(test_ota_status_returns_the_service_status);
     RUN_TEST(test_ota_tools_without_a_service_report_ota_unavailable);
+    RUN_TEST(test_ota_status_passes_a_worst_case_sized_status_through);
     RUN_TEST(test_ota_status_that_does_not_fit_is_an_error_not_a_truncated_document);
     RUN_TEST(test_ota_check_reports_the_available_version_and_never_installs);
     RUN_TEST(test_ota_check_up_to_date_is_not_an_error_but_a_failed_verification_is);

@@ -3,7 +3,7 @@
 
 namespace {
 const char* const kStatusDesc =
-    "Read the signed over-the-air update state: running version and slot, state (idle, checking, available, downloading, verifying, "
+    "Read the signed over-the-air update state: which device answers (device_id = its WiFi MAC, device_name), running version and slot, state (idle, checking, available, downloading, verifying, "
     "rebooting, pending_verify, ok, failed), progress while downloading, the last result (ok / rolled_back / refused / failed with a reason code), "
     "the available version found by the last check, the release channel, the auto-check settings and the versions rejected on this device "
     "(failed their self-test or rolled back; only ota_update with force retries them). Never contacts the network.";
@@ -44,7 +44,7 @@ std::vector<Prop> OtaMcpTools::updateProps(void*) {
 void OtaMcpTools::runStatus(void* self, ToolCall& call) {
     IOtaApi* ota = ((OtaMcpTools*)self)->api_;
     if (!ota) return unavailable(call);
-    char buf[768];                                  // the longest status: ~420 B, plus ~300 B for a full rejected list (tested to fit)
+    char buf[OTA_STATUS_JSON_MAX];                  // the worst case (identity, longest fields, full rejected list) is tested to fit
     if (!ota->statusJson(buf, sizeof buf)) {
         call.doc()["error"] = "ota status does not fit the response buffer";
         call.doc()["code"] = "status_too_large";

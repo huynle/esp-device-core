@@ -25,6 +25,7 @@ firmware, so every part has run on real hardware:
 | OTA `dev` channel, rejected versions, `force` | `dev` only when the product opts in (`allow_dev_channel`); `ota_update` `force` retries a version that failed here; rejected list in `ota_status` | 0.4.0 |
 | OTA TX power | WiFi TX power lowered during an OTA download (`ota_tx_power_dbm`, default 11 dBm) and restored afterwards: a mitigation for weak supplies | 0.5.0 |
 | `identify` | MCP tool + console command: a non-blocking blink of the board's LED (single colour or WS2812) to find the unit, with its id and name on the console | 0.5.0 |
+| `ota_status` identity | `device_id` (the MAC) and `device_name` first in `ota_status`, so a fleet tool checks which unit answers before it installs | 0.5.1 |
 
 A product writes only what is its own: its settings, its tools, its telemetry fields and its OTA policy. See [docs/integration.md](docs/integration.md).
 
@@ -57,7 +58,8 @@ pinned), plus ArduinoJson, PubSubClient and esp-fleet-ota; see [docs/integration
 
 ## Status
 
-Version 0.5.0: the WiFi TX power is lowered during an OTA download (`ProductProfile::ota_tx_power_dbm`, default 11 dBm, 0 = off) and the
+Version 0.5.1: `ota_status` names the answering device (`device_id`, `device_name`) for the fleet's identity check, and esp-fleet-ota is pinned to
+ecf7793. 0.5.0: the WiFi TX power is lowered during an OTA download (`ProductProfile::ota_tx_power_dbm`, default 11 dBm, 0 = off) and the
 `identify` tool / console command blinks the board's LED (`DeviceBoard::ledKind`: active high, active low or WS2812). 0.4.0 (esp-fleet-ota 80a45a7: the `dev` OTA channel behind a build-time product opt-in, the rejected-version list in `ota_status`, and an optional
 `force` on `ota_update` / `ota update <version> force`; the example pins the PlatformIO platform to 55.03.312, and products should too). 0.3.0 added the
 console log ring with the `device_logs` tool and the crash record `last_crash` (products add `-Wl,--wrap=esp_panic_handler` to their build flags). 0.2.0 added the device identity and the configuration hash to the retained MQTT status. The API is what one production device needed; expect it to grow (device-info tool, remote settings tool, fleet hooks) behind the extension

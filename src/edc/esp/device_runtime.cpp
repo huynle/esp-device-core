@@ -30,6 +30,11 @@ void DeviceRuntime::beginOta(const OtaRuntimeInit& init) {
     OtaRuntimeInit i = init;
     if (!i.cfg) i.cfg = &boot_;
     ota_.begin(i, nowMs());
+    if (OtaService* s = ota_.service()) {                      // ota_status names the device it runs on (the fleet's identity check)
+        PlatformInfo p;
+        edcFillPlatform(p);
+        s->setIdentity(p.wifi_mac_valid ? formatMac(p.wifi_mac).c_str() : "", boot_.device_name.c_str());
+    }
 }
 
 void DeviceRuntime::fillPlatform(PlatformInfo& p) {
@@ -93,7 +98,7 @@ void DeviceRuntime::setup(const std::function<void(CoreConfig&)>& seedFirstBoot)
 }
 
 std::string DeviceRuntime::otaCommand(const std::string& sub, const std::string& arg, bool force) {
-    char b[768];
+    char b[OTA_STATUS_JSON_MAX];
     otaConsoleCommand(ota_.service(), sub.c_str(), arg.c_str(), b, sizeof b, force);
     return b;
 }

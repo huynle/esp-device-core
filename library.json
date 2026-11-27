@@ -1,6 +1,6 @@
 {
   "name": "esp-device-core",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Shared runtime for ESP32-family devices: provisioning (config registry, console, setup portal), gateway tunnel + on-device MCP server with a tool registry, MQTT telemetry over TLS, signed OTA glue, heap guards, a console log ring with a device_logs tool, a crash record, and an identify tool.",
   "keywords": [
     "esp32",
@@ -27,7 +27,7 @@
     },
     {
       "name": "esp-fleet-ota",
-      "version": "https://github.com/huynle/esp-fleet-ota.git#80a45a7d3cb0c281dea305f20bb149ac5272a534"
+      "version": "https://github.com/huynle/esp-fleet-ota.git#ecf779377e5a232b3ecf6b68fea16140a3db7100"
     }
   ],
   "build": {

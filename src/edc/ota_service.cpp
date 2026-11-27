@@ -21,6 +21,14 @@ bool downloadState(fota::State s) {
     return s == fota::State::downloading || s == fota::State::verifying || s == fota::State::rebooting;
 }
 
+// Copies only characters that need no JSON escaping (no quote, backslash or control character), at most cap - 1 of them.
+void copyJsonSafe(char* dst, size_t cap, const char* src) {
+    size_t n = 0;
+    for (; src && *src && n + 1 < cap; src++)
+        if ((unsigned char)*src >= 0x20 && *src != '"' && *src != '\\') dst[n++] = *src;
+    dst[n] = 0;
+}
+
 uint64_t intervalMs(uint32_t hours) { return (uint64_t)hours * 3600000ULL; }
 
 // The version a check refused as `rejected` must be in the rejected list and newer than the running one (the library checked
@@ -81,6 +89,11 @@ FleetOtaEngine::FleetOtaEngine(fota::FleetOta& ota) : ota_(ota) {
 OtaService::OtaService(IOtaEngine& eng, IOtaHost& host, IOtaPolicy& policy, const char* channel)
     : eng_(eng), host_(host), policy_(policy) {
     copyStr(channel_, sizeof channel_, otaEffectiveChannel(channel, true));
+}
+
+void OtaService::setIdentity(const char* deviceId, const char* deviceName) {
+    copyJsonSafe(deviceId_, sizeof deviceId_, deviceId);
+    copyJsonSafe(deviceName_, sizeof deviceName_, deviceName);
 }
 
 void OtaService::begin(uint64_t nowMs) {
@@ -220,12 +233,12 @@ size_t OtaService::statusJson(char* out, size_t cap) const {
     if (s.state == fota::State::pending_verify && w && *w) snprintf(waiting, sizeof waiting, "\"%.20s\"", w);
     else copyStr(waiting, sizeof waiting, "null");
     int n = snprintf(out, cap,
-                     "{\"current_version\":\"%.32s\",\"running_slot\":\"%.15s\",\"state\":\"%s\","
+                     "{\"device_id\":\"%s\",\"device_name\":\"%s\",\"current_version\":\"%.32s\",\"running_slot\":\"%.15s\",\"state\":\"%s\","
                      "\"last_result\":{\"kind\":\"%s\",\"reason\":\"%s\",\"version\":\"%.32s\"},"
                      "\"available_version\":%s,\"last_check\":\"%s\",\"progress\":%lu,\"total\":%lu,"
                      "\"channel\":\"%s\",\"auto\":{\"mode\":\"%s\",\"interval_h\":%lu},\"update_queued\":%s,"
                      "\"self_test_waiting\":%s}",
-                     s.current_version ? s.current_version : "", s.running_slot ? s.running_slot : "", fota::stateName(s.state),
+                     deviceId_, deviceName_, s.current_version ? s.current_version : "", s.running_slot ? s.running_slot : "", fota::stateName(s.state),
                      fota::resultKindName(s.last_result.kind), fota::reasonName(s.last_result.reason), s.last_result.version, avail,
                      fota::reasonName(s.last_check), (unsigned long)s.progress_bytes, (unsigned long)s.total_bytes, channel_,
                      otaAutoName(mode_), (unsigned long)hours_, queued_ ? "true" : "false", waiting);

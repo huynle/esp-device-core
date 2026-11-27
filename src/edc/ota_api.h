@@ -4,6 +4,10 @@
 #include <cstddef>
 #include <cstring>
 
+// The buffer ota_status and the console `ota status` format into. The worst case (identity, every field at its longest, 8 rejected
+// versions) is ~860 B, tested to fit with >= 128 B to spare (test_ota_service).
+#define OTA_STATUS_JSON_MAX 1024
+
 struct OtaCallResult {
     bool ok = false;
     const char* code = "none";        // library reason name, or "started" / "version_required" / "ota_unavailable"

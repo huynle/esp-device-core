@@ -72,7 +72,7 @@ static JsonObject parse(JsonDocument& d, const std::string& s) {
     return d.as<JsonObject>();
 }
 static std::string statusOf(Rig& r) {
-    char b[768];
+    char b[OTA_STATUS_JSON_MAX];
     size_t n = r.svc.statusJson(b, sizeof b);
     TEST_ASSERT_TRUE(n > 0);
     TEST_ASSERT_EQUAL((int)strlen(b), (int)n);
@@ -413,21 +413,65 @@ void test_status_json_lists_the_rejected_versions_only_when_there_are_some() {
     TEST_ASSERT_EQUAL_STRING("0.4.1", o["rejected"][0].as<const char*>());
     TEST_ASSERT_EQUAL_STRING("0.4.2-rc.1", o["rejected"][1].as<const char*>());
 }
-void test_status_json_with_a_full_rejected_list_fits_768_bytes() {
+void test_status_json_at_its_worst_case_fits_OTA_STATUS_JSON_MAX() {
+    // every field at its longest: identity (MAC + a 32-char name), 32-char versions, 15-char slot, the longest state and reason names,
+    // the largest counters, what the self-test waits for, and a full rejected list of 32-char versions
     Rig r(false, "stable");
+    r.svc.setIdentity("a0:b1:c2:d3:e4:f5", std::string(32, 'n').c_str());
     r.svc.setAuto(OtaAutoMode::Install, OTA_INTERVAL_H_MAX);
-    for (int i = 0; i < 8; i++) reject(r, ("1.0." + std::to_string(i) + "-rc.aaaaaaaaaaaaaaaaaaaa").c_str());
-    r.eng.last.kind = fota::ResultKind::rolled_back; r.eng.last.reason = fota::Reason::self_test_timeout;
-    strcpy(r.eng.last.version, "1.0.7-rc.aaaaaaaaaaaaaaaaaaaa");
+    for (int i = 0; i < 8; i++) reject(r, ("1.0." + std::to_string(i) + "-rc.aaaaaaaaaaaaaaaaaaaaaaa").c_str());
+    TEST_ASSERT_EQUAL(8, (int)r.eng.rejected.count);
+    r.eng.current = "1.0.0-rc.bbbbbbbbbbbbbbbbbbbbbbb";               // 32 chars
+    r.eng.shown = "1.0.9-rc.ccccccccccccccccccccccc";                 // 32 chars
+    r.eng.slot = "ota_15_chars_xx";
+    r.eng.last.kind = fota::ResultKind::rolled_back; r.eng.last.reason = fota::Reason::crypto_self_check_failed;
+    strcpy(r.eng.last.version, "1.0.7-rc.aaaaaaaaaaaaaaaaaaaaaaa");
+    r.eng.lastCheck = fota::Reason::crypto_self_check_failed;
     r.eng.state = fota::State::pending_verify;
     r.eng.progress = 4000000000u; r.eng.total = 4000000000u;
-    r.dev.tunnel = false;
+    r.dev.link = false;                                                // "supply_link", the longest waiting reason of the test product
     r.svc.tick(1);
-    char b[768];
+    char b[OTA_STATUS_JSON_MAX];
     size_t n = r.svc.statusJson(b, sizeof b);
-    TEST_ASSERT_TRUE_MESSAGE(n > 0, "the documented 768 B buffer always holds the status");
+    TEST_ASSERT_TRUE_MESSAGE(n > 0, "the documented OTA_STATUS_JSON_MAX buffer always holds the status");
+    printf("worst case status: %u B of %u: %s\n", (unsigned)n, (unsigned)OTA_STATUS_JSON_MAX, b);
+    TEST_ASSERT_TRUE_MESSAGE(n + 128 <= OTA_STATUS_JSON_MAX, "keep a margin for the unbounded state/reason names");
     JsonDocument d; JsonObject o = parse(d, std::string(b, n));
     TEST_ASSERT_EQUAL(8, (int)o["rejected"].size());
+    TEST_ASSERT_EQUAL_STRING("a0:b1:c2:d3:e4:f5", o["device_id"].as<const char*>());
+    TEST_ASSERT_EQUAL(32, (int)strlen(o["device_name"].as<const char*>()));
+    TEST_ASSERT_EQUAL_STRING("supply_link", o["self_test_waiting"].as<const char*>());
+}
+void test_status_json_starts_with_the_device_identity_empty_until_set() {
+    Rig r;
+    const std::string s = statusOf(r);
+    TEST_ASSERT_TRUE_MESSAGE(s.rfind("{\"device_id\":\"\",\"device_name\":\"\",\"current_version\":", 0) == 0, s.c_str());
+}
+void test_status_json_carries_the_device_id_and_name_first() {
+    Rig r;
+    r.svc.setIdentity("a0:b1:c2:d3:e4:f5", "lamp-e4f5");
+    const std::string s = statusOf(r);
+    printf("sample ota_status: %s\n", s.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(s.rfind("{\"device_id\":\"a0:b1:c2:d3:e4:f5\",\"device_name\":\"lamp-e4f5\",\"current_version\":", 0) == 0, s.c_str());
+    JsonDocument d; JsonObject o = parse(d, s);
+    TEST_ASSERT_EQUAL_STRING("a0:b1:c2:d3:e4:f5", o["device_id"].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("lamp-e4f5", o["device_name"].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("idle", o["state"].as<const char*>());   // the rest is unchanged
+    TEST_ASSERT_EQUAL_STRING("stable", o["channel"].as<const char*>());
+}
+void test_status_json_identity_is_bounded_and_always_valid_json() {
+    Rig r;
+    r.svc.setIdentity(nullptr, "bad\"na\\me\n\x01-and-a-name-that-is-far-too-long-for-it");
+    const std::string s = statusOf(r);
+    JsonDocument d; JsonObject o = parse(d, s);
+    TEST_ASSERT_EQUAL_STRING("", o["device_id"].as<const char*>());
+    const char* name = o["device_name"].as<const char*>();
+    TEST_ASSERT_TRUE(strlen(name) <= 32);
+    TEST_ASSERT_NULL(strpbrk(name, "\"\\\n\x01"));
+    TEST_ASSERT_EQUAL_STRING("badname-and-a-name-that-is-far-t", name);
+    r.svc.setIdentity("a0:b1:c2:d3:e4:f5:ff:ee", "x");                  // not a MAC: never longer than one
+    JsonDocument e; JsonObject p = parse(e, statusOf(r));
+    TEST_ASSERT_EQUAL_STRING("a0:b1:c2:d3:e4:f5", p["device_id"].as<const char*>());
 }
 void test_a_rejected_offer_is_never_available_and_never_auto_installed() {
     Rig r;
@@ -615,7 +659,10 @@ int main() {
     RUN_TEST(test_channel_validation_only_stable_and_beta);
     RUN_TEST(test_manifest_url_and_library_config_know_the_dev_channel);
     RUN_TEST(test_status_json_lists_the_rejected_versions_only_when_there_are_some);
-    RUN_TEST(test_status_json_with_a_full_rejected_list_fits_768_bytes);
+    RUN_TEST(test_status_json_at_its_worst_case_fits_OTA_STATUS_JSON_MAX);
+    RUN_TEST(test_status_json_starts_with_the_device_identity_empty_until_set);
+    RUN_TEST(test_status_json_carries_the_device_id_and_name_first);
+    RUN_TEST(test_status_json_identity_is_bounded_and_always_valid_json);
     RUN_TEST(test_a_rejected_offer_is_never_available_and_never_auto_installed);
     RUN_TEST(test_a_forced_check_names_the_rejected_version_the_server_offers_but_does_not_make_it_available);
     RUN_TEST(test_update_of_a_rejected_version_without_force_says_rejected);

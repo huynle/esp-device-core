@@ -77,6 +77,10 @@ public:
     void setAuto(OtaAutoMode m, uint32_t intervalHours);
     OtaAutoMode autoMode() const { return mode_; }
     uint32_t autoIntervalHours() const { return hours_; }
+    // Who answers ota_status: the station WiFi MAC (formatMac, the retained status's device_id; "" when unknown) and the device name.
+    // Reported first in statusJson so a fleet tool can check it talks to the device it means before it installs anything. Copied,
+    // bounded (17 / 32 chars); characters that would need JSON escaping are dropped.
+    void setIdentity(const char* deviceId, const char* deviceName);
     size_t statusJson(char* out, size_t cap) const override;
     OtaOverview overview() const override;
     const char* lastUpdateReason() const { return lastReason_; }
@@ -91,6 +95,8 @@ private:
     IOtaHost& host_;
     IOtaPolicy& policy_;
     char channel_[8] = {0};
+    char deviceId_[18] = {0};
+    char deviceName_[33] = {0};
     OtaAutoMode mode_ = OtaAutoMode::Off;
     uint32_t hours_ = OTA_INTERVAL_H_DEFAULT;
     uint64_t nextAuto_ = 0, now_ = 0;

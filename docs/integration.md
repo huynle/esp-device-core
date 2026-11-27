@@ -10,7 +10,7 @@ lib_deps =
     symlink://../../esp-device-core          ; or a pinned git URL
     bblanchon/ArduinoJson@^7.2.0
     knolleary/PubSubClient@^2.8
-    https://github.com/huynle/esp-fleet-ota.git#80a45a7d3cb0c281dea305f20bb149ac5272a534   ; the same commit esp-device-core pins
+    https://github.com/huynle/esp-fleet-ota.git#ecf779377e5a232b3ecf6b68fea16140a3db7100   ; the same commit esp-device-core pins
 lib_ldf_mode = deep+
 build_flags =
     -std=gnu++17
@@ -24,7 +24,7 @@ board_build.partitions = partitions.csv        ; two OTA slots, see examples/min
 61.04.00 no longer ships `mbedtls/sha256.h`, which esp-fleet-ota's verifier includes, so an unpinned product stops building without any change of its own.
 55.03.312 is the release this library and its example are built with.
 
-**Pin esp-fleet-ota to the same full commit** as esp-device-core's own `library.json` (currently `80a45a7d3cb0c281dea305f20bb149ac5272a534`). A different
+**Pin esp-fleet-ota to the same full commit** as esp-device-core's own `library.json` (currently `ecf779377e5a232b3ecf6b68fea16140a3db7100`). A different
 commit or a short hash makes PlatformIO install a second copy, and the two copies' sources then compete in the link. Check
 `.pio/libdeps/<env>/`: exactly one `esp-fleet-ota` directory.
 
@@ -226,6 +226,25 @@ Fill `OtaProduct` (product name, the one allowed host, your trusted public keys,
 (`canUpdateNow`, what the unconfirmed image waits for), an `IOtaHost` (hold MQTT, WiFi state) and the esp-fleet-ota `IDeviceHooks` (`onBeforeUpdate`, `selfTest`).
 Then `rt.beginOta(init)`. Release signing and publishing are the esp-fleet-ota docs. A product keeps its own self-test build flag out of every normal build.
 
+### `ota_status`: which device answers (`device_id`, `device_name`, since 0.5.1)
+
+The JSON of `ota_status` (and of the console `ota status`) starts with the identity of the device that answers, then the keys of earlier versions in
+their old order:
+
+```json
+{"device_id":"a0:b1:c2:d3:e4:f5","device_name":"lamp-e4f5","current_version":"0.4.0","running_slot":"app0","state":"idle",
+ "last_result":{"kind":"none","reason":"none","version":""},"available_version":null,"last_check":"none","progress":0,"total":0,
+ "channel":"stable","auto":{"mode":"off","interval_h":24},"update_queued":false,"self_test_waiting":null}
+```
+
+`device_id` is the same value as the retained status's `device_id` (station WiFi MAC, lowercase hex with colons, octet 0 first; `""` when the platform
+could not read it) and `device_name` the configured name of this boot. Why: a fleet tool that installs through the gateway calls `ota_status` first and
+installs only when `device_id` equals the MAC it knows from the retained MQTT status, so a tunnel that reaches another unit than it means (a
+reassigned name, a swapped board) never gets the update. `DeviceRuntime::beginOta` fills both in; a product that builds `OtaService` itself calls
+`setIdentity(deviceId, deviceName)` (bounded to 17 / 32 characters; characters that would need JSON escaping are dropped). The keys are additive: a
+client that ignores unknown keys sees no change. The whole status fits `OTA_STATUS_JSON_MAX` (1024 B; the tested worst case, every field at its
+longest with 8 rejected versions and a 32-character name, is about 860 B), up from 768 B in 0.5.0.
+
 ### Channels: stable, beta and the opt-in dev
 
 `ota_channel` selects the manifest `https://<host>/<product>/<chip>/<channel>/manifest.json`. `stable` (the default) and `beta` are always selectable.
@@ -247,7 +266,7 @@ normally and NVS is not rewritten until the next save. The setup portal never se
 
 esp-fleet-ota remembers a version whose installed image failed its self-test or was rolled back (at most 8). A later check that finds that version again
 answers `rejected` instead of offering it, so the device does not loop through download, reboot and rollback, and auto-install never forces. The list is in
-`ota_status` and the console `ota status` as `"rejected":["0.4.1",...]` (oldest first; the key only when the list is not empty; the status always fits 768 B).
+`ota_status` and the console `ota status` as `"rejected":["0.4.1",...]` (oldest first; the key only when the list is not empty; the status always fits `OTA_STATUS_JSON_MAX`, 1024 B).
 
 To retry such a version on purpose:
 
@@ -330,6 +349,12 @@ Nothing is required. To get the new behaviour on purpose: describe the LED in `D
 board (0 keeps the power untouched during downloads). A product that already lights a WS2812 itself should hand the pin to the runtime instead
 of writing it in `tick`, or the two writers fight. A console host that implements `IConsoleHost` itself overrides `identifyCommand(hasSeconds, seconds)`;
 the default answers `error: identify not available`.
+
+### What a product changes for 0.5.1
+
+Pin esp-fleet-ota to `ecf779377e5a232b3ecf6b68fea16140a3db7100` (same code as 80a45a7, plus the dev public key file), the commit esp-device-core now
+pins, so exactly one copy is installed. Nothing else: `ota_status` gains `device_id` / `device_name` by itself through `beginOta`. A console host or
+tool of its own that formats the OTA status sizes its buffer with `OTA_STATUS_JSON_MAX`.
 
 ## What the host tests cannot show
 
