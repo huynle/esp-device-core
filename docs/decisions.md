@@ -134,3 +134,14 @@ cannot read, and restoring a guess is worse than not lowering. It is a mitigatio
 engine's state every tick (the power would drop only after `update()` had already connected); a setting (it is a property of the board's
 supply, decided by the product in code); lowering for the manifest check too (short, and the check needs range to find the server at all).
 
+## D21. `identify` belongs to the runtime, and the LED goes through one frame
+Finding one board among several is needed for every product, so the runtime registers `identify` next to `device_logs`. It is read-only by
+construction: it only changes what the LED shows, and only for 1..60 s, so it is annotated read-only and closed-world for the gateway. The
+LED has one writer: each loop pass computes a frame (`ledFrame`: the identify pattern while it runs, else the runtime's status pattern) and
+`LedWriter` writes it only when it changed, through `ILedDriver` (digitalWrite, or `rgbLedWrite` for a WS2812). So identify cannot fight the status
+LED, ends by itself, and a WS2812 sees an RMT transfer per change instead of one every 2 ms loop pass. `DeviceBoard` gained `ledKind` as its LAST
+member with the old meaning as default, so existing aggregate initialisers compile unchanged. A board without an LED answers `blinking:false`
+instead of an error: the call still did something useful (the console line names the unit). **Rejected:** a blocking blink inside the tool (stalls
+the tunnel and the watchdog); letting the product implement it (every product would, slightly differently); full-brightness white (about 60 mA
+on a WS2812, on the same weak supplies D20 is about).
+

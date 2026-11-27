@@ -15,6 +15,7 @@
 #include "edc/esp/setup_portal.h"
 #include "edc/esp/tunnel_client.h"
 #include "edc/heap_watch.h"
+#include "edc/identify.h"
 #include "edc/mcp_server.h"
 #include "edc/mode_logic.h"
 #include "edc/portal.h"
@@ -32,8 +33,9 @@ struct DeviceHooks {
 
 struct DeviceBoard {
     int buttonPin = -1;                                      // active low; hold 5 s: setup AP, 15 s: factory reset
-    int ledPin = -1;                                         // active high; -1 = none
+    int ledPin = -1;                                         // the status / identify LED; -1 = none
     uint32_t watchdogMs = 15000;
+    LedKind ledKind = LedKind::ActiveHigh;                   // (since 0.5.0) ActiveHigh | ActiveLow | Ws2812 (RGB, rgbLedWrite)
 };
 
 class DeviceRuntime : public IConsoleHost {
@@ -71,11 +73,21 @@ public:
     void requestFactoryReset() override { factoryReset_ = true; }
     std::string otaCommand(const std::string& sub, const std::string& arg) override { return otaCommand(sub, arg, false); }
     std::string otaCommand(const std::string& sub, const std::string& arg, bool force) override;
+    std::string identifyCommand(bool hasSeconds, int64_t seconds) override { return identifyConsoleCommand(identify_, hasSeconds, seconds); }
 
 private:
     uint64_t nowMs() const { return (uint64_t)(esp_timer_get_time() / 1000); }
     void doFactoryReset();
     void serviceConsole();
+    // the board's LED: digitalWrite for a single-colour LED, rgbLedWrite (RMT) for a WS2812
+    class BoardLed : public ILedDriver {
+    public:
+        BoardLed(int pin, LedKind kind) : pin_(pin), kind_(kind) {}
+        void write(LedColor c) override;
+    private:
+        int pin_;
+        LedKind kind_;
+    };
 
     const char* fwVersion_;
     DeviceBoard board_;
@@ -84,6 +96,9 @@ private:
     CoreConfig& work_;
     CoreConfig& portalCfg_;
     DeviceHooks hooks_;
+    IdentifyService identify_;                               // the `identify` tool and console command
+    BoardLed led_;
+    LedWriter ledWriter_;
 
     SerialSink sink_;
     LineBuffer line_;

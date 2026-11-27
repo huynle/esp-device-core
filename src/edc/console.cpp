@@ -99,6 +99,7 @@ std::string helpText() {
         "  ota check [force]                 fetch + verify the release manifest (installs nothing); force also names a version that failed here before\n"
         "  ota update <version> [force]      install exactly the version 'ota check' found (" + reg.profile().ota_update_note + ");\n"
         "                                    force retries a version that previously failed its self-test or rolled back on this device\n"
+        "  identify [seconds]                blink the LED to find this board (1..60 s, default 10)\n"
         "  pin                               print the setup PIN (console only)\n"
         "  portal                            open the setup WiFi AP for 600 s\n"
         "  reboot                            restart (unsaved changes are lost)\n"
@@ -181,6 +182,12 @@ std::string Console::handle(const std::string& line) {
         if (sc == "check" && (argc == 1 || (argc == 2 && force))) return host_.otaCommand(sc, "", force);
         if (sc == "update" && (argc == 2 || (argc == 3 && force)) && !t[2].empty() && lower(t[2]) != "force") return host_.otaCommand(sc, t[2], force);
         return usage(kUsage);
+    }
+    if (cmd == "identify") {   // the range (1..60) is the identify service's: one rule for the console and the MCP tool
+        uint32_t n = 0;
+        if (argc == 0) return host_.identifyCommand(false, 0);
+        if (argc == 1 && parseU32(t[1], 0xFFFFFFFFu, n)) return host_.identifyCommand(true, (int64_t)n);
+        return usage("identify [seconds]   (1..60, default 10)");
     }
     if (cmd == "pin") return "setup pin: " + working_.setup_pin;   // console only: no network path reaches this
     if (cmd == "portal") { host_.requestPortal(); return "ok: setup WiFi AP requested (open for 600 s)"; }

@@ -75,7 +75,9 @@ mcp.addTool({"lamp_set", "Set the lamp", "Set the brightness.", /*readOnly*/fals
 rt.attachMcp(mcp, &platformInfo, EDC_MIN_FREE_BLOCK);
 ```
 
-The runtime registers `device_logs` on the same server in `attachMcp` (see [Debugging without a cable](#debugging-without-a-cable)); do not register a tool with that name.
+The runtime registers `device_logs` and `identify` on the same server in `attachMcp` (see [Debugging without a cable](#debugging-without-a-cable) and
+[Finding a board](#finding-a-board-identify)); do not register tools with those names (a product tool named `identify` registered first wins, and the
+runtime logs a warning).
 
 `propsFn` returns the argument schema (`propNum`, `propInt`, `propStr`, `propBoolDef`, `propObject`); the core validates arguments against it before `runFn` runs, builds
 it on demand and frees it, and streams `tools/list` one tool at a time. `runFn` fills `call.doc()` and calls `call.reply(isError)`, or streams with
@@ -289,12 +291,50 @@ deviceRegistry().profile().ota_tx_power_dbm = 8;    // before rt.setup(); 0 = le
 
 ## 6. DeviceHooks
 
+`DeviceBoard` describes the board to the runtime: `buttonPin` (active low, -1 none), `ledPin` (-1 none), `watchdogMs`, and since 0.5.0
+`ledKind`: `LedKind::ActiveHigh` (the default, so `DeviceBoard{9, 2, 15000}` keeps its meaning), `LedKind::ActiveLow`, or `LedKind::Ws2812` (an
+addressable RGB LED, written with the Arduino core's `rgbLedWrite`; the runtime never calls `pinMode` on it). The ESP32-C3-DevKitM-1 has a WS2812
+on GPIO 8, the ESP32-S3-DevKitC-1 on GPIO 48 (GPIO 38 on its v1.1): `DeviceBoard{9, 8, 15000, LedKind::Ws2812}`. The runtime drives that LED
+(status pattern; on a WS2812 "on" is a dim white) and the `identify` blink over it, and writes it only when the frame changes.
+
 `boardInit` (UARTs, pins), `build` (everything above), `tick` (your periodic work, first in every pass), `faulted` (LED), `beforeFactoryReset`, `beforeLanOta` (never leave an output on across
 a firmware update), `statusLineMiddle` and `consoleStatusLine` (your part of the two status texts).
+
+## Finding a board (`identify`)
+
+`identify` (MCP tool, registered by the runtime for every product, since 0.5.0) and the console `identify [seconds]` make a board findable on a
+bench or in a cabinet: the LED blinks three fast blinks then a pause (120 ms steps, a 1.2 s cycle; white on a WS2812) for `seconds`, without
+blocking the loop, and the console prints `[identify] <device_id> <device_name> for <n> s` (in `device_logs` too). A second call restarts the
+time from its own `seconds`; afterwards the LED shows the runtime's normal pattern again. It changes no setting and no output except the LED, and
+is annotated `readOnlyHint: true`, `openWorldHint: false`, so a gateway can treat it as safe.
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `seconds` | integer 1..60 | 10 | how long to blink |
+
+```json
+{"blinking":true,"seconds":10,"led_kind":"ws2812","device_id":"a0:b1:c2:d3:e4:f5","device_name":"lamp-e4f5"}
+{"blinking":false,"reason":"no LED on this board","device_id":"a0:b1:c2:d3:e4:f5","device_name":"lamp-e4f5"}
+```
+
+`led_kind` is `active_high`, `active_low` or `ws2812`. A board without an LED (`ledPin` -1) is not an error: it answers the second form and still
+prints the console line (with ` (no LED on this board)`), so the unit can be found by its console. `seconds` out of range is a tool error with
+`"code":"bad_argument"` (a wrong type is refused by the core, -32602); the console answers `error: identify seconds must be a whole number 1..60`.
+The reply is a few small keys (largest allocation 1544 B, peak 2.2 KB in `test_memory_budget`). The blink runs from the runtime's loop: a product
+whose `tick` blocks for long makes it stutter, like the status LED.
+
+### What a product changes for 0.5.0
+
+Nothing is required. To get the new behaviour on purpose: describe the LED in `DeviceBoard` (`ledPin` and, for a WS2812 or an active-low LED,
+`ledKind`; without an LED `identify` still answers and prints the line), and set `ProductProfile::ota_tx_power_dbm` if 11 dBm does not suit the
+board (0 keeps the power untouched during downloads). A product that already lights a WS2812 itself should hand the pin to the runtime instead
+of writing it in `tick`, or the two writers fight. A console host that implements `IConsoleHost` itself overrides `identifyCommand(hasSeconds, seconds)`;
+the default answers `error: identify not available`.
 
 ## What the host tests cannot show
 
 Everything under `src/edc/esp/` needs a device: the panic hook really being called (the `--wrap` flag) and the registers it reads, the RTC no-init record
 surviving a panic, a task-watchdog and an interrupt-watchdog reset on each chip (and being gone after a power cycle), the log mutex with other tasks printing, the TLS handshakes against a real server and the CA bundle, WiFi and the setup AP on real phones, NVS persistence across power loss,
-USB-CDC behaviour, the watchdog around blocking handshakes, the heap with two TLS sessions, the OTA download and bootloader rollback. `test_glue_lints` pins the properties that must never
+USB-CDC behaviour, the watchdog around blocking handshakes, the heap with two TLS sessions, the OTA download and bootloader rollback, the TX power really changing during a download (and the restore line after a failed one), whether a lower
+TX power actually keeps a unit on a weak supply alive, and the LED itself (the WS2812 colour and timing through `rgbLedWrite`, the pin numbers of each dev kit, an active-low LED). `test_glue_lints` pins the properties that must never
 regress (certificate checks, no secret in a log line, the CA bundle on every session) by reading the source, and the example builds for both chips; that is the extent of automated coverage.

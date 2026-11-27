@@ -29,6 +29,7 @@ static void registerLamp() {
     p.board = FOTA_BOARD;                                       // "board" in it: the PlatformIO board id the OTA manifest is checked against
     p.portal_title = "Lamp setup";
     p.nvs_namespace = "lampcfg";
+    p.ota_tx_power_dbm = 11;                                    // WiFi TX power during an OTA download (the default; 0 = leave it alone)
     SettingDef b;
     b.key = "brightness"; b.nvs_key = "bri"; b.type = SettingType::U16; b.def = "50"; b.min = 1; b.max = 100; b.hint = "a whole number 1..100";
     b.requires_reboot = false;
@@ -134,7 +135,14 @@ void setup() {
     h.build = build;
     h.statusLineMiddle = []() { return std::string(" level=") + std::to_string(gLevel); };
     h.consoleStatusLine = []() { return std::string("lamp: level=") + std::to_string(gLevel); };
-    static DeviceRuntime rt(FIRMWARE_VERSION, DeviceBoard{9, -1, 15000}, gStore, gBoot, gWork, gPortalCfg, h);
+    // button on GPIO 9 (the C3 DevKitM-1's BOOT button); the dev kits' on-board WS2812 is the status LED and the `identify` LED:
+    // GPIO 8 on the ESP32-C3-DevKitM-1, GPIO 48 on the ESP32-S3-DevKitC-1 (v1.1 of that board moved it to GPIO 38)
+#if CONFIG_IDF_TARGET_ESP32S3
+    static const DeviceBoard kBoard{9, 48, 15000, LedKind::Ws2812};
+#else
+    static const DeviceBoard kBoard{9, 8, 15000, LedKind::Ws2812};
+#endif
+    static DeviceRuntime rt(FIRMWARE_VERSION, kBoard, gStore, gBoot, gWork, gPortalCfg, h);
     gRt = &rt;
     rt.setup();
 }

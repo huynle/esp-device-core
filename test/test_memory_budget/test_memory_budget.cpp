@@ -11,6 +11,7 @@
 #include <vector>
 #include "edc/config_registry.h"
 #include "edc/device_status.h"
+#include "edc/identify.h"
 #include "edc/log_ring.h"
 #include "edc/log_tools.h"
 #include "edc/mcp_server.h"
@@ -41,6 +42,8 @@ static void rowsRun(void*, ToolCall& call) {
     });
 }
 static McpServer* S;
+static uint64_t gIdNow = 0;
+static IdentifyService gIdentify([]() { return gIdNow; }, [](const char*) {});
 static TunnelSession* T;
 static uint8_t gRingMem[LOG_RING_BYTES];                               // static, like the device's ring
 static LogRing gRing(gRingMem, sizeof gRingMem);
@@ -60,6 +63,7 @@ void setUp() {
         S->addTool({gNames[i].c_str(), "A tool", "A description of a realistic length for a device tool: what it does, what it refuses, and what it returns.", false, i % 3 == 0, false, false, bigProps, bigRun, nullptr});
     S->addTool({"rows", "Rows", "Streams 200 rows.", true, false, false, false, nullptr, rowsRun, nullptr});
     addDeviceLogsTool(*S, gLog);
+    addIdentifyTool(*S, gIdentify);
     C.reset();
     T = new TunnelSession(*S, [](const std::string& f) { C.onFrame(f); });
     mem::failAt = -1; mem::failFromThere = false;
@@ -142,6 +146,20 @@ void test_the_registry_itself_is_a_few_pointers_per_tool_and_schemas_are_not_kep
 }
 
 static void sweepFailures(const std::string& req, bool failFromThere, int* e500, int* mid, int* dropped);
+// ---------------------------------------------------------------- identify: a few small keys
+void test_identify_stays_inside_the_budget() {
+    {
+        mem::Pause p;
+        gIdentify.configure(true, LedKind::Ws2812, "a0:b1:c2:d3:e4:f5", "lamp-e4f5");
+    }
+    expectBudget("identify", rpc("tools/call", "{\"name\":\"identify\",\"arguments\":{\"seconds\":10}}"), 60);
+    Measured m = handle(rpc("tools/call", "{\"name\":\"identify\",\"arguments\":{\"seconds\":10}}"));
+    char msg[96];
+    snprintf(msg, sizeof msg, "identify: max single %zu B, peak %zu B", m.maxSingle, m.peakExtra);
+    TEST_MESSAGE(msg);
+    TEST_ASSERT_TRUE_MESSAGE(m.maxSingle <= 2048 && m.peakExtra <= 6144, msg);
+}
+
 // ---------------------------------------------------------------- device_logs: streamed from the static ring, nothing buffered
 static void fillRing(size_t textLen) {
     mem::Pause p;
@@ -339,6 +357,7 @@ int main() {
     RUN_TEST(test_a_plain_tool_call_and_initialize_stay_inside_the_budget);
     RUN_TEST(test_a_big_reply_spans_many_small_wire_frames);
     RUN_TEST(test_the_registry_itself_is_a_few_pointers_per_tool_and_schemas_are_not_kept);
+    RUN_TEST(test_identify_stays_inside_the_budget);
     RUN_TEST(test_device_logs_of_a_full_ring_of_long_lines_stays_inside_the_budget);
     RUN_TEST(test_device_logs_of_200_short_lines_stays_inside_the_budget);
     RUN_TEST(test_logging_a_line_through_the_scrubber_allocates_nothing);

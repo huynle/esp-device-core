@@ -220,6 +220,22 @@ void test_the_runtime_masks_all_three_configs_and_registers_device_logs_for_ever
     TEST_ASSERT_TRUE_MESSAGE(logs != std::string::npos && logs < r.find("tunnel_.setSession(", attach), "device_logs is the runtime's, for every product");
 }
 
+void test_the_runtime_registers_identify_for_every_product_and_drives_the_led_through_it() {
+    const std::string r = glue("device_runtime.cpp");
+    const size_t attach = r.find("void DeviceRuntime::attachMcp(");
+    const size_t id = r.find("addIdentifyTool(mcp, identify_)", attach);
+    TEST_ASSERT_TRUE_MESSAGE(id != std::string::npos && id < r.find("tunnel_.setSession(", attach), "identify is the runtime's, for every product");
+    const size_t setup = r.find("void DeviceRuntime::setup(const std::function");
+    const size_t conf = r.find("identify_.configure(board_.ledPin >= 0, board_.ledKind,", setup);
+    TEST_ASSERT_TRUE_MESSAGE(conf != std::string::npos && conf < r.find("hooks_.build()", setup), "configured (id, name, LED) before the product builds");
+    TEST_ASSERT_TRUE_MESSAGE(has(r, "ledWriter_.show(identify_.frame(ledLevel(ls, now)))"), "the loop's LED goes through identify (non-blocking, then back)");
+    TEST_ASSERT_FALSE_MESSAGE(has(r, "digitalWrite(board_.ledPin"), "no LED write around the writer");
+    TEST_ASSERT_TRUE_MESSAGE(has(r, "rgbLedWrite(pin_, c.r, c.g, c.b)"), "a WS2812 is written with the core's RGB LED driver");
+    TEST_ASSERT_TRUE_MESSAGE(has(r, "board_.ledKind != LedKind::Ws2812) pinMode("), "never pinMode a WS2812 pin (the RMT owns it)");
+    TEST_ASSERT_TRUE(has(glue("device_runtime.h"), "return identifyConsoleCommand(identify_, hasSeconds, seconds)"));
+    TEST_ASSERT_TRUE_MESSAGE(has(glue("device_runtime.h"), "LedKind ledKind = LedKind::ActiveHigh;"), "appended with a default: DeviceBoard{button, led, wdt} still compiles");
+}
+
 // ---------------------------------------------------------------- the crash record
 void test_the_crash_record_lives_in_rtc_noinit_and_the_hook_is_armed_first_in_setup() {
     const std::string c = glue("crash_glue.cpp");
@@ -313,6 +329,7 @@ int main() {
     RUN_TEST(test_no_source_file_prints_logs_or_formats_a_secret);
     RUN_TEST(test_every_glue_line_goes_through_the_log_ring);
     RUN_TEST(test_the_runtime_masks_all_three_configs_and_registers_device_logs_for_every_product);
+    RUN_TEST(test_the_runtime_registers_identify_for_every_product_and_drives_the_led_through_it);
     RUN_TEST(test_the_crash_record_lives_in_rtc_noinit_and_the_hook_is_armed_first_in_setup);
     RUN_TEST(test_the_example_links_the_panic_hook);
     RUN_TEST(test_no_private_or_product_specific_names_in_the_library);

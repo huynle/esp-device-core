@@ -5,13 +5,23 @@
 
 DeviceRuntime::DeviceRuntime(const char* fwVersion, const DeviceBoard& board, IConfigStore& store, CoreConfig& boot, CoreConfig& work,
                              CoreConfig& portal, const DeviceHooks& hooks)
-    : fwVersion_(fwVersion), board_(board), store_(store), boot_(boot), work_(work), portalCfg_(portal), hooks_(hooks), tunnel_(boot), mqtt_(boot, heap_) {}
+    : fwVersion_(fwVersion), board_(board), store_(store), boot_(boot), work_(work), portalCfg_(portal), hooks_(hooks),
+      identify_([this]() { return nowMs(); }, [](const char* line) { edcLog().println(line); }), led_(board.ledPin, board.ledKind), ledWriter_(led_),
+      tunnel_(boot), mqtt_(boot, heap_) {}
+
+void DeviceRuntime::BoardLed::write(LedColor c) {
+    if (pin_ < 0) return;
+    if (kind_ == LedKind::Ws2812) rgbLedWrite(pin_, c.r, c.g, c.b);
+    else digitalWrite(pin_, ledPinHigh(kind_, c) ? HIGH : LOW);
+}
 
 void DeviceRuntime::attachMcp(McpServer& mcp, IPlatformInfo* platform, size_t minFreeBlock) {
     mcp.setInstanceName(boot_.device_name);
     if (platform) mcp.setPlatform(platform);
     mcp.setHeapGuard([]() { return (size_t)ESP.getMaxAllocHeap(); }, minFreeBlock);       // 503 instead of an out-of-memory abort
     addDeviceLogsTool(mcp, edcConsoleLog());                                              // every product gets device_logs
+    if (!addIdentifyTool(mcp, identify_))                                                 // and identify (read-only: the LED only)
+        edcLog().println("[identify] warning: the product already has a tool named identify; the runtime's is not registered");
     session_.reset(new TunnelSession(mcp, [this](const std::string& f) { tunnel_.sendText(f); }));
     tunnel_.setSession(session_.get());
 }
@@ -53,7 +63,8 @@ void DeviceRuntime::setup(const std::function<void(CoreConfig&)>& seedFirstBoot)
     esp_task_wdt_add(nullptr);
     if (hooks_.boardInit) hooks_.boardInit();
     if (board_.buttonPin >= 0) pinMode(board_.buttonPin, INPUT_PULLUP);
-    if (board_.ledPin >= 0) pinMode(board_.ledPin, OUTPUT);
+    if (board_.ledPin >= 0 && board_.ledKind != LedKind::Ws2812) pinMode(board_.ledPin, OUTPUT);   // a WS2812 is driven by the RMT
+    if (board_.ledPin >= 0) ledWriter_.show(LED_OFF);
 
     edcLoadOrCreateConfig(boot_, store_, seedFirstBoot);
     work_.assignFrom(boot_);
@@ -62,6 +73,11 @@ void DeviceRuntime::setup(const std::function<void(CoreConfig&)>& seedFirstBoot)
     portalLogic_.reset(new PortalLogic(portalCfg_, store_, fwVersion_));
     portal_->attach(portalLogic_.get());
     console_.reset(new Console(work_, store_, *this));
+    {
+        PlatformInfo p;
+        edcFillPlatform(p);
+        identify_.configure(board_.ledPin >= 0, board_.ledKind, p.wifi_mac_valid ? formatMac(p.wifi_mac) : std::string(), boot_.device_name);
+    }
     mqtt_.setIdentity([this]() {                              // device_id, device_name, product, chip, board, rssi, config_hash
         PlatformInfo p;
         fillPlatform(p);
@@ -178,7 +194,7 @@ void DeviceRuntime::loop() {
     if (board_.ledPin >= 0) {
         const bool fault = hooks_.faulted ? hooks_.faulted() : false;
         LedState ls = chooseLedState(fault, portal_->running(), d.mode == Mode::Normal, tunnel_.isOpen());
-        digitalWrite(board_.ledPin, ledLevel(ls, now) ? HIGH : LOW);
+        ledWriter_.show(identify_.frame(ledLevel(ls, now)));   // identify blinks over the normal LED for its time, then hands it back
     }
     if (now - lastStatusMs_ >= 5000) {
         lastStatusMs_ = now;

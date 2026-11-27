@@ -1,6 +1,7 @@
 // USB console command parser . Pure logic, no Arduino headers.
 // The console is the ONLY place that can reveal the setup PIN. Secrets typed here are never echoed.
 #pragma once
+#include <cstdint>
 #include <string>
 #include <vector>
 #include <memory>
@@ -22,6 +23,8 @@ public:
         if (force) return "error: this firmware does not support 'force'";
         return otaCommand(sub, arg);
     }
+    // `identify [seconds]` (hasSeconds false: no argument). Hosts without an LED service keep the default.
+    virtual std::string identifyCommand(bool hasSeconds, int64_t seconds) { (void)hasSeconds; (void)seconds; return "error: identify not available"; }
 };
 
 constexpr size_t CONSOLE_MAX_LINE = 256;
