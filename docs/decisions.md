@@ -57,3 +57,44 @@ product names none) so a consumer never has to tell a missing key from an empty 
 `config_hash` must be computable in native tests exactly as on the device. The library has no crypto dependency on the host (esp-fleet-ota uses OpenSSL there and mbedTLS on the
 device), so `edc/sha256.h` is a small FIPS 180-4 implementation used on both, checked against the standard vectors. It hashes public data only. The canonical text is
 versioned (`edc-config-v1`), sorted by key, type-tagged and length-prefixed, and streamed into the hash (about 70 B peak allocation, measured in `test_memory_budget`).
+
+## D13. The console log ring is static, holds whole lines, and is masked on the way in
+Devices in the field have no cable, so the recent console output is kept on the device and read over the tunnel (`device_logs`). The ring is a static array
+(`EDC_LOG_RING_BYTES`, 4 KB) of whole lines with a sequence number and an uptime stamp: a fragmented heap cannot take it away, and its cost shows up in the build's
+static RAM (about the ring size: +4.7 KB on both chips, including the line buffer, the mutex and the crash report copy). The oldest lines are evicted whole, so a
+reader never sees half a line; a long line is cut with a marker instead of evicting many short ones. Text is stored as printable ASCII so streaming it as JSON
+needs only two escapes.
+No secret may enter it, whatever a caller printed: the scrubber replaces the current value of every setting declared `secret` in the boot, console and portal
+configurations before a line is stored (driven by the registry's `secret` flag, so product secrets are covered too), and a cut line never ends in the start of a
+secret. Logging must keep working when the heap is exhausted (that is when the most important lines are printed), so the scrubber reads core secrets through the new
+`SettingDef::ref` (no allocation, measured) and drops a line it could not check rather than store it unchecked. A source lint keeps every glue print on `edcLog()`.
+**Rejected:** a heap ring (lost exactly when memory is short), masking at each print site only (one missed call site leaks; the lint and the scrubber now both
+stand), hooking `esp_log`/`ets_printf` (the Arduino core's own messages would need a vprintf hook on every chip and are not needed for the runtime's lines), and
+storing raw bytes (a partial UTF-8 sequence or a control byte would make the JSON invalid).
+
+## D14. `device_logs` is a polling contract, not a stream
+MCP over the tunnel is request/response, so following the log is polling: `since=<last seq>` returns the oldest lines after it, `more` says another page is waiting, and
+`dropped` counts the lines evicted before the client read them, so a client either sees every line once or knows exactly how many it missed. A `since` beyond the newest
+line means the device restarted (sequence numbers start at 1 every boot). The reply is streamed one line at a time from the ring (the core calls the generator twice, for
+the text and the structured content; both read the same seq range), so its memory does not depend on the ring size: largest allocation 2120 B, peak 3.8 KB.
+**Rejected:** a cursor kept on the device (state per client), timestamps as the cursor (not unique, not monotonic across an SNTP step).
+
+## D15. The crash record: the Arduino core's panic hook, RTC no-init memory, no partition
+The record must be written by code that runs during a panic and must survive the reset without flash: it lives in `RTC_NOINIT_ATTR` memory (124 B, sealed with magic,
+layout version, size and CRC-32, so the garbage after a power-on is never read), and it is written from Arduino-ESP32 3.x's `set_arduino_panic_handler`, which the core
+calls from inside ESP-IDF's panic handler with the exception text, the PC and a backtrace, for exceptions, `abort()`, asserts and both watchdogs (the runtime configures
+the task watchdog to panic). The core only calls it when the firmware is linked with `-Wl,--wrap=esp_panic_handler`, which the stock Arduino build does not pass, so
+products add that flag. The runtime reads the CPU cause and address registers itself (MCAUSE/MTVAL on RISC-V, EXCCAUSE/EXCVADDR on Xtensa). The record is read once at the next boot and
+cleared; that boot reports it. A panic or watchdog reset with no valid record is still reported, from the reset reason.
+**Rejected:** `esp_register_shutdown_handler` (ESP-IDF runs shutdown handlers on `esp_restart()` only, never on a panic); defining our own
+`__wrap_esp_panic_handler` (the Arduino core already defines it: duplicate symbol); the ESP-IDF core dump (needs a coredump partition: no partition table changes);
+detecting the missing flag at run time (any reference to `__wrap_esp_panic_handler` keeps the core's wrapper, which then fails to link without the flag; `nm` on the
+ELF tells instead); adding the flag from the library's `library.json` (build flags there do not reach the final link, and a script that changes the product's link
+silently was judged worse than one visible line in its `platformio.ini`).
+
+## D16. The retained status carries a crash summary, not the whole record
+`last_crash` is added through the identity path of D11 (always present, `null` when there was no crash), and its bound joins `STATUS_IDENTITY_MAX_BYTES`. The full
+record (registers and backtrace, up to 352 B) would have cut the product's budget from 1647 B to about 1280 B, below what at least one product in the field publishes
+in its worst case, and 0.2.0 promised a product at least 1.5 KB. So the status gets a summary (`reason`, `exc`, `pc`; at most 96 B), which says *that* a device
+crashed and roughly where, and the full record is in `PlatformInfo::last_crash`, on the console `status` and in the boot line that `device_logs` returns. The product
+budget is now 1537 B. **Rejected:** a separate, best-effort append after the identity (the identity would no longer be the one all-or-nothing contract).

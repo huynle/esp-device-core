@@ -11,7 +11,9 @@ Where a product, or a later version of this library, plugs in. Each one is an ex
 | **Console command** | `ConsoleCommandDef` | adds a command that changes the config through the same checked `change` as the built-ins | |
 | **OTA policy** | `IOtaPolicy`, `IOtaHost`, `fota::IDeviceHooks`, `OtaProduct` | decides when an update may start, what runs before it, what the self-test checks, which keys it trusts | fleet-wide update scheduling |
 | **Runtime hooks** | `DeviceHooks` | `boardInit`, `build`, `tick`, `faulted`, `beforeFactoryReset`, `beforeLanOta`, status texts | a hook for fleet check-in |
-| **Build knobs** | `edc_user_config.h`, `EDC_*` | maps product flags onto the library's | |
+| **Console log** | `edcLog()`, `SettingDef::ref` | prints its own lines through the ring (`device_logs` returns them); gives its secret strings a by-reference accessor so masking never allocates | |
+| **Crash record** | `-Wl,--wrap=esp_panic_handler`, `PlatformInfo::last_crash` | links the panic hook; shows `last_crash` in its device-info tool | |
+| **Build knobs** | `edc_user_config.h`, `EDC_*` | maps product flags onto the library's (`EDC_LOG_RING_BYTES`, `EDC_LOG_LINE_BYTES` too) | |
 | **Memory harness** | `edc/testing/memory_budget.h` | measures the largest allocation and the peak of its own response paths; fails the Nth allocation | |
 
 ## The remote-settings rule (read before using `applyRemote`)
@@ -22,4 +24,4 @@ touches is invalid. A future remote tool must go through `applyRemote()` and mus
 
 ## Not implemented yet (deliberately)
 
-A `device_info` tool, a remote settings tool, fleet hooks (check-in, staged rollout), and any command path over MQTT. The extension points above are where they attach.
+A `device_info` tool (the data is in `PlatformInfo`, including `last_crash`), a remote settings tool, fleet hooks (check-in, staged rollout), and any command path over MQTT. The extension points above are where they attach.

@@ -10,6 +10,17 @@ firmware, so every part has run on real hardware:
 - **Signed OTA**: the generic half of [esp-fleet-ota](https://github.com/huynle/esp-fleet-ota) (scheduler, queue, status, console, MCP tools) plus
   the LAN push OTA.
 - **Guards**: heap watermarks, task watchdog around blocking handshakes, certificate verification on every TLS session.
+- **Debugging without a cable**: a static console log ring read with the `device_logs` MCP tool (secrets masked), and a crash record in RTC memory reported
+  after the next boot as `last_crash`.
+
+| Feature | What a product gets | Since |
+|---|---|---|
+| Settings registry, USB console, setup AP | `SettingDef` once: console `set`/`show`, portal, validation, masking, NVS | 0.1.0 |
+| Gateway tunnel + MCP server | tool registry, streamed replies, low-memory guard | 0.1.0 |
+| MQTT telemetry and retained status | TLS, backoff, heap rules; identity keys and `config_hash` added to the status | 0.1.0 / 0.2.0 |
+| Signed OTA | scheduler, console and MCP tools on top of esp-fleet-ota | 0.1.0 |
+| Console log ring + `device_logs` | the last ~4 KB of console lines over MCP, polled with `since`, no secret ever stored | 0.3.0 |
+| Crash record | panic / watchdog cause, PC, registers, backtrace after the next boot: `last_crash` in platform info, console `status`, MQTT status | 0.3.0 |
 
 A product writes only what is its own: its settings, its tools, its telemetry fields and its OTA policy. See [docs/integration.md](docs/integration.md).
 
@@ -23,8 +34,8 @@ void loop()  { rt.loop(); }
 
 | Path | What | Host-tested |
 |---|---|---|
-| `src/edc/*.h,*.cpp` | pure logic: config registry and store, console, portal, mode/LED/button, MQTT session and telemetry publisher, status identity and configuration hash (with a portable SHA-256), MCP server core, tunnel session and WebSocket codec, OTA service | yes (`pio test -e native`) |
-| `src/edc/esp/` | ESP-only glue: tunnel client, MQTT client, setup AP, OTA runtime, NVS, the device runtime | no: source lints, and it builds for C3 and S3 |
+| `src/edc/*.h,*.cpp` | pure logic: config registry and store, console, portal, mode/LED/button, MQTT session and telemetry publisher, status identity and configuration hash (with a portable SHA-256), MCP server core, tunnel session and WebSocket codec, OTA service, console log ring and `device_logs`, crash record | yes (`pio test -e native`) |
+| `src/edc/esp/` | ESP-only glue: tunnel client, MQTT client, setup AP, OTA runtime, NVS, the log ring's mutex and `edcLog()`, the panic hook, the device runtime | no: source lints, and it builds for C3 and S3 |
 | `src/edc/testing/memory_budget.h` | the memory-budget harness: a tracking allocator and a tunnel-frame collector | used by tests |
 | `examples/minimal/` | a toy lamp using all of it; builds for ESP32-C3 and ESP32-S3 | build |
 | `docs/` | integration, extension points, decisions | |
@@ -42,7 +53,8 @@ pinned), plus ArduinoJson, PubSubClient and esp-fleet-ota; see [docs/integration
 
 ## Status
 
-Version 0.2.0 (adds the device identity and the configuration hash to the retained MQTT status). The API is what one production device needed; expect it to grow (device-info tool, remote settings tool, fleet hooks) behind the extension
+Version 0.3.0 (adds the console log ring with the `device_logs` tool and the crash record `last_crash`; products add `-Wl,--wrap=esp_panic_handler` to their
+build flags). 0.2.0 added the device identity and the configuration hash to the retained MQTT status. The API is what one production device needed; expect it to grow (device-info tool, remote settings tool, fleet hooks) behind the extension
 points listed in [docs/extension-points.md](docs/extension-points.md). No hardware has been used for this repository's tests: what needs a device is
 listed in [docs/integration.md](docs/integration.md#what-the-host-tests-cannot-show).
 

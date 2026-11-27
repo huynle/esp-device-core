@@ -14,9 +14,14 @@ lib_ldf_mode = deep+
 build_flags =
     -std=gnu++17
     -DFOTA_BOARD=\"esp32-c3-devkitm-1\"       ; the PlatformIO board id, checked against the release manifest
+    -Wl,--wrap=esp_panic_handler              ; lets the Arduino core call the runtime's panic hook (the crash record, below)
     -I ${platformio.packages_dir}/framework-arduinoespressif32/libraries/Network/src
 board_build.partitions = partitions.csv        ; two OTA slots, see examples/minimal/partitions.csv
 ```
+
+Without `-Wl,--wrap=esp_panic_handler` the firmware still builds and runs, but a crash is then reported from the reset reason only (no PC, no
+backtrace); see [The crash record](#the-crash-record-last_crash). Check a built firmware with `nm firmware.elf | grep __wrap_esp_panic_handler`: the symbol is
+only there when the flag is active.
 
 Optional: a header named `edc_user_config.h` on the include path is included before the library's defaults, so a product maps its own build knobs
 onto the `EDC_*` ones (AP window, button hold times, MQTT heap thresholds, `EDC_MQTT`, `EDC_TLS_INSECURE`, `EDC_MIN_FREE_BLOCK`). All of them are in
@@ -40,6 +45,10 @@ deviceRegistry().add(b);
 What this gives you without more code: `set <key> <value>` and `show` on the USB console (with your `hint` and range), the key in the portal's `/status`, validation on
 `save` and in the setup portal, masking of secrets everywhere, and persistence under `nvs_key`. Keep an `nvs_key` stable forever: it is what is already in flash.
 
+A product **secret** string setting should also set `ref` (`b.ref = [](const CoreConfig& c) { return &L(c).api_key; };`): the console log ring masks every secret
+value before it stores a line, and with `ref` it reads the value without allocating. Without `ref` it reads it through `get` (one small allocation per logged line); if
+that read fails (out of memory), the line is replaced by `[log line dropped: a secret could not be read to mask it]` rather than stored unmasked.
+
 `ProductProfile` (`deviceRegistry().profile()`) names the product: `slug` (device name `<slug>-<mac4>`, default MQTT prefix `<slug>/<name>`), `product` and `board` (the
 `product` and `board` keys of the retained MQTT status, see [The retained status message](#the-retained-status-message)), `portal_title`, `nvs_namespace`, an
 optional `IPortalExtension` (HTML fields and their form handling) and console commands (`ConsoleCommandDef`).
@@ -56,6 +65,8 @@ mcp.addTool({"lamp_set", "Set the lamp", "Set the brightness.", /*readOnly*/fals
              propsFn, runFn, ctx});
 rt.attachMcp(mcp, &platformInfo, EDC_MIN_FREE_BLOCK);
 ```
+
+The runtime registers `device_logs` on the same server in `attachMcp` (see [Debugging without a cable](#debugging-without-a-cable)); do not register a tool with that name.
 
 `propsFn` returns the argument schema (`propNum`, `propInt`, `propStr`, `propBoolDef`, `propObject`); the core validates arguments against it before `runFn` runs, builds
 it on demand and frees it, and streams `tools/list` one tool at a time. `runFn` fills `call.doc()` and calls `call.reply(isError)`, or streams with
@@ -78,8 +89,8 @@ must ignore keys they do not know.
 
 How it is built: your `statusPayload` writes a JSON object; the runtime (`MqttRuntime`, from `DeviceRuntime`) appends the identity keys below before the closing brace
 (`statusAppendIdentity` in `edc/device_status.h`, no allocation). A key your document already has at its top level is left as yours and not added again. If your document
-plus the identity would not fit one MQTT packet, your document goes out unchanged (no identity keys); keep it within `MQTT_STATUS_PRODUCT_BUDGET` (1647 B with the default
-2 KB buffer) and the identity always fits. A document that is not a JSON object is published as it is.
+plus the identity would not fit one MQTT packet, your document goes out unchanged (no identity keys); keep it within `MQTT_STATUS_PRODUCT_BUDGET` (1537 B with the default
+2 KB buffer since 0.3.0, 1647 B in 0.2.0: `last_crash` reserves 110 B) and the identity always fits. A document that is not a JSON object is published as it is.
 
 ### Keys the runtime adds (since 0.2.0)
 
@@ -92,6 +103,7 @@ plus the identity would not fit one MQTT packet, your document goes out unchange
 | `board` | string | product-defined board slug, e.g. the PlatformIO board id, <= 48 characters; `""` when the product names none (the key is always present) | `ProductProfile::board` |
 | `rssi` | integer | dBm; the same value as `wifi_rssi` | WiFi |
 | `config_hash` | string | 64 lowercase hex characters: SHA-256 of the non-secret configuration (below) | config |
+| `last_crash` (since 0.3.0) | object or `null` | `null` unless the previous boot crashed; then `{"reason":"panic","exc":"LoadProhibited","pc":"0x42001234"}` (`exc`, `pc` may be `null`). Always present. See [The crash record](#the-crash-record-last_crash) | `crashReportSummaryJson` |
 
 ### Keys products publish
 
@@ -112,7 +124,7 @@ Example (from `test_device_status`, a product document plus the identity):
 ```json
 {"fw_version":"0.4.0","uptime_s":42,"wifi_rssi":-61,"ota":{"state":"idle","last_result":"none","available":null},
  "device_id":"a0:b1:c2:d3:e4:f5","device_name":"lamp-ab12","product":"lamp","chip":"esp32c3","board":"esp32-c3-devkitm-1","rssi":-61,
- "config_hash":"99a7887d87801dc87fd16bd4046847a569039f49f3ecc9f9ebb2dc6df284669d"}
+ "config_hash":"99a7887d87801dc87fd16bd4046847a569039f49f3ecc9f9ebb2dc6df284669d","last_crash":null}
 ```
 
 ### The configuration hash
@@ -130,8 +142,72 @@ and any product secret) is left out. So: the same configuration gives the same h
 does not. It is computed from the configuration the device booted with. A firmware that registers a new setting, or changes a default, changes the hash too
 (the configuration really is different). The SHA-256 is the library's own (`edc/sha256.h`), the same code on the host and on the device.
 
-The same values are in `PlatformInfo` (`wifi_mac`, `chip`, `config_hash`, filled by `DeviceRuntime::fillPlatform`) for a device-info tool, and on the console `status`
-(`id=... config=... chip=...`).
+The same values are in `PlatformInfo` (`wifi_mac`, `chip`, `config_hash`, `last_crash`, `last_crash_summary`, filled by `DeviceRuntime::fillPlatform`) for a device-info
+tool, and on the console `status` (`id=... config=... chip=...` and `last_crash=...`).
+
+## Debugging without a cable
+
+### The console log ring and `device_logs`
+
+Everything the runtime prints on the USB console (boot, WiFi, tunnel, MQTT, OTA, the 5 s status line, console replies) is also kept in a **static** ring of
+`EDC_LOG_RING_BYTES` (default 4096; no heap) as whole lines, each with a sequence number. Products print through it with **`edcLog()`** (an Arduino `Print`: `print`,
+`println`, `printf`) instead of `Serial`; a line printed with `Serial` directly reaches the USB console only. Rules of the ring:
+
+- `seq` starts at 1 every boot and increases by 1 per line; `ms` is the uptime in ms when the line was logged.
+- When the ring is full the oldest lines are evicted, whole. Each stored line costs its length + 10 B.
+- A line longer than `EDC_LOG_LINE_BYTES` (default 256) is cut and ends in ` [...]`. Empty lines are not stored. Stored text is printable ASCII: control and non-ASCII
+  bytes become `?`, a tab a space.
+- **No secret ever enters the ring.** Before a line is stored, every occurrence of the current value of every setting declared `secret` (core and product) in the boot,
+  console and portal configurations is replaced by `***`; a line that was cut never ends in the beginning of a secret. Values shorter than 4 characters are not searched for.
+  The console `pin` reply is therefore stored as `setup pin: ***` (the USB console still shows the PIN).
+- The `> ` prompt is not stored.
+
+`device_logs` (read-only, registered by the runtime for every product):
+
+| Argument | Type | Default | Meaning |
+|---|---|---|---|
+| `lines` | integer 1..200 | 50 | at most this many lines |
+| `since` | integer >= 0 | absent | only lines with `seq` > `since` |
+
+Result (`structuredContent`, the same JSON in the text content):
+
+```json
+{"first_seq":41,"latest_seq":120,"dropped":0,"more":false,"restarted":false,
+ "lines":[{"seq":119,"ms":86000,"text":"[tunnel] connected"},{"seq":120,"ms":90012,"text":"[mqtt] connecting (TLS ...)"}]}
+```
+
+- Without `since`: the newest `lines` lines, oldest first.
+- With `since`: the **oldest** `lines` lines newer than `since`, oldest first; `more` is `true` when newer lines are left (call again with `since` = the last `seq`).
+  `dropped` is how many lines newer than `since` were evicted before this call. A client that always passes the last `seq` it received sees every line exactly once, or
+  learns exactly how many it missed.
+- `since` > `latest_seq` means the device restarted (sequence numbers start again): `restarted` is `true` and the lines start at the oldest stored one.
+- `first_seq` / `latest_seq` are the oldest and newest stored lines (both 0 before the first line).
+- A line evicted while the reply was being streamed has `"text":null`. An out-of-range `lines` or a negative `since` is a tool error with `"code":"bad_argument"`.
+
+The reply is streamed line by line (one line on the stack at a time): with a full ring the largest allocation is 2120 B and the peak 3.8 KB (`test_memory_budget`).
+
+### The crash record (`last_crash`)
+
+When the firmware panics (a CPU exception, `abort()`, a failed assert, a stack overflow, or the task / interrupt watchdog, which the runtime configures to panic), the
+runtime's panic hook writes a record into RTC memory that the startup code does not clear (`RTC_NOINIT_ATTR`): magic, layout version and size, CRC-32, the exception
+text, the core, the faulting PC, the CPU's cause and address registers, up to 8 backtrace PCs, the uptime and the firmware version. No partition is used.
+
+Lifetime: the **next boot** reads it once, first thing in `setup`, and clears it. That boot reports it until it resets; the boot after it reports nothing again.
+It survives every reset that keeps power (panic, watchdog, software restart, the reset pin); **a power loss erases it**. A panic or watchdog reset without a valid record
+(the hook did not run, e.g. the build flag is missing) is still reported, from the reset reason, with every other field `null`. Ordinary resets (power-on, software,
+reset pin, deep sleep, brownout) report `null`.
+
+Where it is reported during that boot:
+
+- `PlatformInfo::last_crash` (for a device-info tool): the full object, `"null"` when none:
+  `{"reason":"panic","exc":"LoadProhibited","core":0,"arch":"riscv","pc":"0x42001234","addr":"0x00000000","cause":5,"bt":["0x42001234","0x42005678"],"bt_more":false,"uptime_s":1234,"fw":"0.4.0"}`
+  (at most 352 B). `reason` is this boot's reset reason (`panic`, `task-watchdog`, `interrupt-watchdog`, `other-watchdog`, ...). `arch` says how to read the registers:
+  `riscv` (ESP32-C3): `pc` = MEPC, `cause` = MCAUSE (bit 31 set: an interrupt, e.g. a watchdog), `addr` = MTVAL; `xtensa` (ESP32-S3): `pc` = EPC1, `cause` = EXCCAUSE,
+  `addr` = EXCVADDR. The registers are read inside the panic handler: meaningful for a CPU exception, stale for `abort()` and watchdogs. `bt`: on Xtensa the unwound
+  call stack; on RISC-V a best-effort scan of the stack for code addresses. Decode with `addr2line -e firmware.elf <pc> <bt...>`. `bt_more`: the stack went on.
+- `PlatformInfo::last_crash_summary` and the retained MQTT status key `last_crash`: `{"reason":...,"exc":...,"pc":...}` or `null`.
+- The console `status`: `last_crash=none`, or `last_crash=panic exc=LoadProhibited core=0 pc=0x42001234 addr=0x00000000 cause=5 bt=0x...,0x... uptime=1234s fw=0.4.0`.
+- One console line at boot, `[crash] the previous boot ended in a crash: ...`, so `device_logs` shows it too.
 
 ## 5. OTA
 
@@ -146,6 +222,7 @@ a firmware update), `statusLineMiddle` and `consoleStatusLine` (your part of the
 
 ## What the host tests cannot show
 
-Everything under `src/edc/esp/` needs a device: the TLS handshakes against a real server and the CA bundle, WiFi and the setup AP on real phones, NVS persistence across power loss,
+Everything under `src/edc/esp/` needs a device: the panic hook really being called (the `--wrap` flag) and the registers it reads, the RTC no-init record
+surviving a panic, a task-watchdog and an interrupt-watchdog reset on each chip (and being gone after a power cycle), the log mutex with other tasks printing, the TLS handshakes against a real server and the CA bundle, WiFi and the setup AP on real phones, NVS persistence across power loss,
 USB-CDC behaviour, the watchdog around blocking handshakes, the heap with two TLS sessions, the OTA download and bootloader rollback. `test_glue_lints` pins the properties that must never
 regress (certificate checks, no secret in a log line, the CA bundle on every session) by reading the source, and the example builds for both chips; that is the extent of automated coverage.

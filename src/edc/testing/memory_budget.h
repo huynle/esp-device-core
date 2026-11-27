@@ -18,7 +18,7 @@
 
 // ================================================================ tracking allocator
 namespace mem {
-inline bool paused = false;            // allocations made while paused (test infrastructure) are neither counted nor failed
+inline bool paused = false;            // allocations made while paused (the test harness itself) are neither counted nor failed
 inline size_t live = 0, peak = 0, maxSingle = 0, count = 0;
 inline long failAt = -1;               // fail the Nth tracked allocation (1-based); -1 = never
 inline bool failFromThere = false;     // keep failing every tracked allocation after the first failure
