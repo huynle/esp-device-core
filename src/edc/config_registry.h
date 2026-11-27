@@ -62,6 +62,8 @@ struct ConsoleCommandDef {
 
 struct ProductProfile {
     std::string slug = "device";             // default device name "<slug>-<mac4>", default MQTT prefix "<slug>/<device name>"
+    std::string product;                     // "product" in the MQTT status (fleet discovery); empty: the slug. <= 32 chars, [a-z0-9._-]
+    std::string board;                       // "board" in the MQTT status, e.g. the PlatformIO board id; empty: "" is published. <= 48 chars
     std::string portal_title = "Device setup";
     std::string nvs_namespace = "devcfg";
     const IPortalExtension* portal = nullptr;

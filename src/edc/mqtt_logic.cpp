@@ -182,3 +182,10 @@ size_t TelemetryPublisher::nextTelemetry(const ITelemetrySource& src, const std:
     if (n > 0) lastSeq_ = latest;
     return n;
 }
+
+// ---------------------------------------------------------------- retained status
+size_t mqttStatusWithIdentity(char* buf, size_t n, size_t cap, size_t topicLen, const StatusIdentity* id) {
+    if (!id || MQTT_PACKET_OVERHEAD + topicLen >= MQTT_BUFFER_BYTES) return n;
+    const size_t packetRoom = MQTT_BUFFER_BYTES - MQTT_PACKET_OVERHEAD - topicLen;      // the payload bytes one packet can carry
+    return statusAppendIdentity(buf, n, std::min(cap, packetRoom), *id);
+}

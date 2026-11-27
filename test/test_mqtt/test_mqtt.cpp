@@ -10,6 +10,7 @@
 #include <vector>
 #include "edc/config_registry.h"
 #include "edc/mqtt_logic.h"
+#include "edc/device_status.h"
 
 void setUp() {}
 void tearDown() {}
@@ -418,6 +419,58 @@ void test_sample_epoch_is_derived_from_now_minus_age() {
     TEST_ASSERT_EQUAL_UINT64(1700000000300ULL, *wrap);
 }
 
+// ---------------------------------------------------------------- the retained status message carries the identity
+static StatusIdentity worstIdentity() {
+    StatusIdentity id;
+    id.device_id = "a0:b1:c2:d3:e4:f5"; id.device_name = std::string(32, 'n'); id.product = std::string(32, 'p');
+    id.chip = std::string(16, 'c'); id.board = std::string(48, 'b'); id.rssi = -2147483647 - 1; id.config_hash = std::string(64, 'f');
+    return id;
+}
+static size_t fill(char* buf, size_t total) {                    // a JSON object of exactly `total` bytes: {"x":"aaaa..."}
+    const size_t pad = total - 8;
+    buf[0] = 0;
+    strcat(buf, "{\"x\":\"");
+    memset(buf + 6, 'a', pad);
+    buf[6 + pad] = '"'; buf[7 + pad] = '}'; buf[8 + pad] = 0;
+    return total;
+}
+void test_the_status_gets_the_identity_when_the_packet_has_room() {
+    static char buf[MQTT_BUFFER_BYTES];
+    const StatusIdentity id = worstIdentity();
+    const size_t n = mqttStatusWithIdentity(buf, fill(buf, 200), sizeof buf, 20, &id);
+    TEST_ASSERT_TRUE(n > 200);
+    JsonDocument d;
+    TEST_ASSERT_FALSE(deserializeJson(d, buf, n));
+    TEST_ASSERT_EQUAL_STRING("a0:b1:c2:d3:e4:f5", d["device_id"].as<const char*>());
+    TEST_ASSERT_TRUE(mqttPacketFits(20, n));
+}
+void test_the_identity_is_left_out_when_it_would_not_fit_the_packet_even_if_the_buffer_has_room() {
+    static char buf[MQTT_BUFFER_BYTES * 2];
+    const StatusIdentity id = worstIdentity();
+    const size_t len = MQTT_BUFFER_BYTES - MQTT_PACKET_OVERHEAD - 40 - 50;   // fits on a 40-byte topic, but not with 300 more bytes
+    fill(buf, len);
+    TEST_ASSERT_EQUAL(len, mqttStatusWithIdentity(buf, len, sizeof buf, 40, &id));
+    TEST_ASSERT_EQUAL(len, strlen(buf));
+    TEST_ASSERT_TRUE(mqttPacketFits(40, len));                      // the product's payload still goes out
+}
+void test_no_identity_leaves_the_status_unchanged() {
+    char buf[64];
+    const size_t len = fill(buf, 20);
+    TEST_ASSERT_EQUAL(len, mqttStatusWithIdentity(buf, len, sizeof buf, 10, nullptr));
+}
+void test_a_product_status_inside_its_budget_always_gets_the_full_identity() {
+    TEST_ASSERT_EQUAL(MQTT_BUFFER_BYTES, MQTT_STATUS_PRODUCT_BUDGET + STATUS_IDENTITY_MAX_BYTES + MQTT_MAX_TOPIC_BYTES + MQTT_PACKET_OVERHEAD);
+    TEST_ASSERT_TRUE_MESSAGE(MQTT_STATUS_PRODUCT_BUDGET >= 1536, "a product keeps at least 1.5 KB for its own status fields");
+    static char buf[MQTT_BUFFER_BYTES];
+    const StatusIdentity id = worstIdentity();
+    const size_t n = mqttStatusWithIdentity(buf, fill(buf, MQTT_STATUS_PRODUCT_BUDGET), sizeof buf, MQTT_MAX_TOPIC_BYTES, &id);
+    TEST_ASSERT_TRUE(n > MQTT_STATUS_PRODUCT_BUDGET);
+    TEST_ASSERT_TRUE(mqttPacketFits(MQTT_MAX_TOPIC_BYTES, n));
+    JsonDocument d;
+    TEST_ASSERT_FALSE(deserializeJson(d, buf, n));
+    TEST_ASSERT_EQUAL(8, d.as<JsonObject>().size());
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_publisher_emits_each_new_sample_once_newest_only);
@@ -432,6 +485,10 @@ int main() {
     RUN_TEST(test_topics_use_the_effective_prefix);
     RUN_TEST(test_pubsubclient_state_reasons_have_no_secrets_and_are_specific);
     RUN_TEST(test_packet_fit_accounts_for_the_mqtt_header_and_topic);
+    RUN_TEST(test_the_status_gets_the_identity_when_the_packet_has_room);
+    RUN_TEST(test_the_identity_is_left_out_when_it_would_not_fit_the_packet_even_if_the_buffer_has_room);
+    RUN_TEST(test_no_identity_leaves_the_status_unchanged);
+    RUN_TEST(test_a_product_status_inside_its_budget_always_gets_the_full_identity);
     RUN_TEST(test_buffer_is_at_least_2k_and_a_single_small_allocation);
     RUN_TEST(test_backoff_is_exponential_from_10s_to_5min);
     RUN_TEST(test_heap_start_thresholds_tls_is_stricter_than_plain);

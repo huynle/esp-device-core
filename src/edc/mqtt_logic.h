@@ -6,6 +6,7 @@
 #include <optional>
 #include <string>
 #include "edc/device_config.h"
+#include "edc/device_status.h"
 #include "edc/edc_config.h"
 #include "edc/platform_info.h"
 
@@ -31,6 +32,15 @@ std::string mqttTransportLabel(const MqttTransportPlan& p);            // "TLS (
 std::string mqttTopic(const CoreConfig& c, const char* leaf);
 const char* mqttStateReason(int pubSubClientState);                    // no secrets, no host names
 bool mqttPacketFits(size_t topicLen, size_t payloadLen);
+
+// ---- the retained status message ------------------------------------------------------------------------------------------
+// What a product's own status document may take so that the identity keys (device_status.h) still fit one packet on the longest topic
+// (1647 B with the default 2 KB buffer). A bigger document is still published, without the identity keys that no longer fit.
+constexpr size_t MQTT_STATUS_RESERVED = STATUS_IDENTITY_MAX_BYTES + MQTT_MAX_TOPIC_BYTES + MQTT_PACKET_OVERHEAD;
+constexpr size_t MQTT_STATUS_PRODUCT_BUDGET = MQTT_BUFFER_BYTES > MQTT_STATUS_RESERVED ? MQTT_BUFFER_BYTES - MQTT_STATUS_RESERVED : 0;
+// The product's status document in buf[0..n) plus the identity keys, limited to what fits one MQTT packet on a `topicLen` topic (and `cap`).
+// Null identity, not a JSON object, or no room: the product's document unchanged (n). No allocation.
+size_t mqttStatusWithIdentity(char* buf, size_t n, size_t cap, size_t topicLen, const StatusIdentity* id);
 
 // ---- memory guard ----------------------------------------------------------------------------------------------------
 bool mqttHeapAllowsStart(bool tls, size_t freeHeap, size_t largestBlock);

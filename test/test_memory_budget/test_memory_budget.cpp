@@ -1,6 +1,7 @@
 // Memory budget of the MCP response paths with a FAKE product of 40 tools: every request is handled through TunnelSession and the largest single
 // allocation and the peak of extra live bytes are measured (limits: 4096 B / 16384 B, what a ~96 KB fragmented heap can take). Also: an
-// out-of-memory at ANY allocation never escapes, never leaks, and never leaves a response unterminated. This suite is its own executable because it
+// out-of-memory at ANY allocation never escapes, never leaks, and never leaves a response unterminated. And the retained MQTT status path: the
+// configuration hash streams (no canonical text, no sorted copy) and adding the identity keys allocates nothing. This suite is its own executable because it
 // replaces the global operator new/delete.
 #define EDC_MEM_TRACKER_REPLACE_NEW
 #include "edc/testing/memory_budget.h"
@@ -8,7 +9,10 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include "edc/config_registry.h"
+#include "edc/device_status.h"
 #include "edc/mcp_server.h"
+#include "edc/mqtt_logic.h"
 #include "edc/tunnel_session.h"
 
 static const size_t MAX_SINGLE = 4096, MAX_PEAK_EXTRA = 16384;
@@ -184,6 +188,71 @@ void test_bad_alloc_does_not_poison_the_session() {
     expectBudget("tools/list after the sweep", rpc("tools/list"), 20000);
 }
 
+// ---------------------------------------------------------------- the retained MQTT status: identity and configuration hash (every 10 s)
+static CoreConfig* statusCfg() {
+    mem::Pause p;
+    static CoreConfig c;
+    initCoreDefaults(c, "ab12", "12345678");
+    c.device_name = std::string(32, 'n');                            // longest values: strings past the small-string buffer allocate
+    c.wifi_ssid = std::string(32, 's'); c.gateway_host = "a-rather-long-gateway-host-name.example.com"; c.mqtt_host = "mqtt.example.com";
+    c.mqtt_user = std::string(64, 'u'); c.mqtt_prefix = std::string(64, 'x');
+    return &c;
+}
+void test_the_config_hash_streams_and_allocates_only_one_value_at_a_time() {
+    CoreConfig* c = statusCfg();
+    configHash(*c, deviceRegistry());                                // warm-up
+    mem::resetWindow();
+    const size_t baseline = mem::live;
+    std::string h = configHash(*c, deviceRegistry());
+    const size_t single = mem::maxSingle, peak = mem::peak - baseline;
+    char msg[160];
+    snprintf(msg, sizeof msg, "configHash: max single allocation %zu B (limit 128), peak extra live %zu B (limit 256), %zu allocations", single, peak, mem::count);
+    TEST_MESSAGE(msg);
+    TEST_ASSERT_EQUAL(64, h.size());
+    TEST_ASSERT_TRUE_MESSAGE(single <= 128, msg);                     // one setting's value (<= 65 B) or the 65-byte hex result
+    TEST_ASSERT_TRUE_MESSAGE(peak <= 256, msg);                       // no canonical text, no sorted copy of the registry
+}
+void test_adding_the_identity_to_the_status_allocates_nothing() {
+    StatusIdentity id;
+    {
+        mem::Pause p;
+        id.device_id = "a0:b1:c2:d3:e4:f5"; id.device_name = std::string(32, 'n'); id.product = std::string(32, 'p');
+        id.chip = "esp32c3"; id.board = std::string(48, 'b'); id.rssi = -70; id.config_hash = std::string(64, 'f');
+    }
+    static char buf[MQTT_BUFFER_BYTES];
+    const char* product = "{\"fw_version\":\"0.4.0\",\"uptime_s\":42,\"wifi_rssi\":-61,\"ota\":{\"state\":\"idle\",\"last_result\":\"none\",\"available\":null}}";
+    const size_t len = strlen(product);
+    memcpy(buf, product, len + 1);
+    mem::resetWindow();
+    const size_t n = mqttStatusWithIdentity(buf, len, sizeof buf, MQTT_MAX_TOPIC_BYTES, &id);
+    const size_t count = mem::count;
+    char msg[120];
+    snprintf(msg, sizeof msg, "status with identity: %zu B, %zu allocations (limit 0)", n, count);
+    TEST_MESSAGE(msg);
+    TEST_ASSERT_TRUE(n > len);
+    TEST_ASSERT_EQUAL_MESSAGE(0, count, msg);
+}
+void test_the_identity_itself_is_a_few_small_strings() {
+    PlatformInfo p;
+    ProductProfile prof;
+    {
+        mem::Pause none;
+        p.device_name = std::string(32, 'n'); p.chip = "esp32c3"; p.config_hash = std::string(64, 'f'); p.wifi_mac_valid = true;
+        prof.slug = "lamp"; prof.board = std::string(48, 'b');
+    }
+    mem::resetWindow();
+    const size_t baseline = mem::live;
+    {
+        StatusIdentity id = statusIdentity(p, prof);
+        TEST_ASSERT_EQUAL(17, id.device_id.size());
+    }
+    char msg[120];
+    snprintf(msg, sizeof msg, "statusIdentity: max single %zu B, peak extra %zu B (limit 512)", mem::maxSingle, mem::peak - baseline);
+    TEST_MESSAGE(msg);
+    TEST_ASSERT_TRUE_MESSAGE(mem::peak - baseline <= 512, msg);
+    TEST_ASSERT_EQUAL_MESSAGE(baseline, mem::live, "nothing kept");
+}
+
 // ---------------------------------------------------------------- the low-memory guard
 void test_the_heap_guard_refuses_with_503_and_allocates_almost_nothing() {
     size_t largest = 1000;
@@ -217,5 +286,8 @@ int main() {
     RUN_TEST(test_bad_alloc_that_persists_never_escapes);
     RUN_TEST(test_bad_alloc_does_not_poison_the_session);
     RUN_TEST(test_the_heap_guard_refuses_with_503_and_allocates_almost_nothing);
+    RUN_TEST(test_the_config_hash_streams_and_allocates_only_one_value_at_a_time);
+    RUN_TEST(test_adding_the_identity_to_the_status_allocates_nothing);
+    RUN_TEST(test_the_identity_itself_is_a_few_small_strings);
     return UNITY_END();
 }

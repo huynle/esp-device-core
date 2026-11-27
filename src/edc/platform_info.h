@@ -15,6 +15,10 @@ struct MqttStats {
 
 struct PlatformInfo {
     std::string device_name;
+    uint8_t wifi_mac[6] = {0, 0, 0, 0, 0, 0};   // station WiFi MAC, octet 0 first: the device id (formatMac in device_status.h)
+    bool wifi_mac_valid = false;                 // false: the platform could not read it
+    std::string chip;                // e.g. "esp32c3" (CONFIG_IDF_TARGET)
+    std::string config_hash;         // configHash() of the running configuration (non-secret settings only)
     std::string build;               // e.g. "0.2.0 Nov 14 2026 12:00:00"
     std::string reset_reason;        // from the platform, e.g. "power-on", "task-watchdog"
     uint32_t heap_free = 0, heap_min_free = 0;
