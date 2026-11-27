@@ -11,6 +11,8 @@
 #include <vector>
 #include "edc/config_registry.h"
 #include "edc/device_status.h"
+#include "edc/log_ring.h"
+#include "edc/log_tools.h"
 #include "edc/mcp_server.h"
 #include "edc/mqtt_logic.h"
 #include "edc/tunnel_session.h"
@@ -40,6 +42,9 @@ static void rowsRun(void*, ToolCall& call) {
 }
 static McpServer* S;
 static TunnelSession* T;
+static uint8_t gRingMem[LOG_RING_BYTES];                               // static, like the device's ring
+static LogRing gRing(gRingMem, sizeof gRingMem);
+static ConsoleLog gLog(gRing, nullptr);
 static Collector C;
 static const size_t kTools = 40;
 static std::vector<std::string> gNames;
@@ -54,6 +59,7 @@ void setUp() {
     for (size_t i = 0; i < kTools; i++)
         S->addTool({gNames[i].c_str(), "A tool", "A description of a realistic length for a device tool: what it does, what it refuses, and what it returns.", false, i % 3 == 0, false, false, bigProps, bigRun, nullptr});
     S->addTool({"rows", "Rows", "Streams 200 rows.", true, false, false, false, nullptr, rowsRun, nullptr});
+    addDeviceLogsTool(*S, gLog);
     C.reset();
     T = new TunnelSession(*S, [](const std::string& f) { C.onFrame(f); });
     mem::failAt = -1; mem::failFromThere = false;
@@ -133,6 +139,60 @@ void test_the_registry_itself_is_a_few_pointers_per_tool_and_schemas_are_not_kep
         mem::Pause none;
         delete s;
     }
+}
+
+static void sweepFailures(const std::string& req, bool failFromThere, int* e500, int* mid, int* dropped);
+// ---------------------------------------------------------------- device_logs: streamed from the static ring, nothing buffered
+static void fillRing(size_t textLen) {
+    mem::Pause p;
+    gRing.clear();
+    std::string t(textLen, 'L');
+    for (int i = 0; i < 400; i++) { t += "\n"; gLog.write(t.data(), t.size(), (uint32_t)i); t.pop_back(); }
+}
+void test_device_logs_of_a_full_ring_of_long_lines_stays_inside_the_budget() {
+    fillRing(LOG_LINE_MAX_BYTES - 1);
+    char msg[120];
+    snprintf(msg, sizeof msg, "ring: %zu B static, %zu lines of %zu B stored", sizeof gRingMem, gRing.count(), (size_t)LOG_LINE_MAX_BYTES - 1);
+    TEST_MESSAGE(msg);
+    expectBudget("device_logs (ring full, long lines)", rpc("tools/call", "{\"name\":\"device_logs\",\"arguments\":{\"lines\":200}}"), 2 * (LOG_RING_BYTES - 15 * 10 * 2));
+}
+void test_device_logs_of_200_short_lines_stays_inside_the_budget() {
+    fillRing(8);
+    TEST_ASSERT_TRUE(gRing.count() >= 200);
+    expectBudget("device_logs (200 lines)", rpc("tools/call", "{\"name\":\"device_logs\",\"arguments\":{\"lines\":200,\"since\":0}}"), 200 * 30);
+}
+void test_logging_a_line_through_the_scrubber_allocates_only_one_secret_at_a_time() {
+    CoreConfig* c;
+    {
+        mem::Pause p;
+        static CoreConfig cfg;
+        initCoreDefaults(cfg, "ab12", "12345678");
+        cfg.tunnel_token = "mgt_" + std::string(60, 't'); cfg.wifi_pass = std::string(63, 'w'); cfg.mqtt_pass = std::string(64, 'm');
+        cfg.ota_password = std::string(32, 'o');
+        c = &cfg;
+    }
+    static SecretScrubber scrub;
+    static ConsoleLog log(gRing, &scrub);
+    scrub.unwatchAll();
+    scrub.watch(c); scrub.watch(c); scrub.watch(c);
+    const std::string l = std::string(200, 'x') + "\n";
+    log.write(l.data(), l.size(), 0);                                  // warm-up
+    mem::resetWindow();
+    const size_t baseline = mem::live;
+    log.write(l.data(), l.size(), 0);
+    char msg[160];
+    snprintf(msg, sizeof msg, "log one line (3 configs watched): max single %zu B (limit 128), peak extra %zu B (limit 256), %zu allocations",
+             mem::maxSingle, mem::peak - baseline, mem::count);
+    TEST_MESSAGE(msg);
+    TEST_ASSERT_TRUE_MESSAGE(mem::maxSingle <= 128, msg);
+    TEST_ASSERT_TRUE_MESSAGE(mem::peak - baseline <= 256, msg);
+    TEST_ASSERT_EQUAL_MESSAGE(baseline, mem::live, "nothing kept");
+}
+void test_bad_alloc_never_escapes_device_logs() {
+    fillRing(40);
+    int e500 = 0, mid = 0, dropped = 0;
+    sweepFailures(rpc("tools/call", "{\"name\":\"device_logs\",\"arguments\":{\"lines\":200}}"), false, &e500, &mid, &dropped);
+    TEST_ASSERT_TRUE(e500 + mid + dropped > 0);
 }
 
 // ---------------------------------------------------------------- out of memory at ANY allocation
@@ -281,6 +341,10 @@ int main() {
     RUN_TEST(test_a_plain_tool_call_and_initialize_stay_inside_the_budget);
     RUN_TEST(test_a_big_reply_spans_many_small_wire_frames);
     RUN_TEST(test_the_registry_itself_is_a_few_pointers_per_tool_and_schemas_are_not_kept);
+    RUN_TEST(test_device_logs_of_a_full_ring_of_long_lines_stays_inside_the_budget);
+    RUN_TEST(test_device_logs_of_200_short_lines_stays_inside_the_budget);
+    RUN_TEST(test_logging_a_line_through_the_scrubber_allocates_only_one_secret_at_a_time);
+    RUN_TEST(test_bad_alloc_never_escapes_device_logs);
     RUN_TEST(test_bad_alloc_at_any_point_never_escapes_tools_list);
     RUN_TEST(test_bad_alloc_never_escapes_a_streamed_reply);
     RUN_TEST(test_bad_alloc_that_persists_never_escapes);

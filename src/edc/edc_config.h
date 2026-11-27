@@ -58,6 +58,14 @@
 #define EDC_MIN_FREE_BLOCK 8192          // MCP requests are refused (HTTP 503) below this largest free block
 #endif
 
+// ---- console log ring (edc/log_ring.h): static, not heap ----
+#ifndef EDC_LOG_RING_BYTES
+#define EDC_LOG_RING_BYTES 4096          // recent console lines kept for the device_logs tool (10 B per line overhead)
+#endif
+#ifndef EDC_LOG_LINE_BYTES
+#define EDC_LOG_LINE_BYTES 256           // one stored line at most (a longer line is cut and ends in " [...]")
+#endif
+
 // ---- debug only ----
 #ifndef EDC_TLS_INSECURE
 #define EDC_TLS_INSECURE 0               // 1 = tunnel TLS without certificate validation. NEVER for a release.
