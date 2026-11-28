@@ -5,7 +5,9 @@ void MqttRuntime::say(const std::string& s) {
     if (hooks_.log) hooks_.log(s); else edcLog().println(s.c_str());
 }
 
-void MqttRuntime::stopClients() { client_.disconnect(); tls_.stop(); plain_.stop(); }
+// PubSubClient::disconnect() dereferences its network client, which is attached only by connect(): with MQTT disabled or
+// before the first connect, an OTA check's hold(true) must not touch it (it crashed with a load access fault).
+void MqttRuntime::stopClients() { if (clientSet_) client_.disconnect(); tls_.stop(); plain_.stop(); }
 
 void MqttRuntime::hold(bool on) {
     held_ = on;
@@ -32,10 +34,12 @@ void MqttRuntime::connect(uint64_t now) {
         tls_.stop();
         edcTlsVerified(tls_, 8);                                         // same CA bundle as the tunnel; never insecure
         client_.setClient(tls_);
+        clientSet_ = true;
     } else {
         plain_.stop();
         plain_.setTimeout(3);
         client_.setClient(plain_);
+        clientSet_ = true;
     }
     if (!bufferSet_) { client_.setBufferSize(MQTT_BUFFER_BYTES); bufferSet_ = true; }   // one allocation, sized from the measured worst case
     client_.setServer(target_.c_str(), plan.port);

@@ -50,6 +50,6 @@ private:
     char buf_[MQTT_BUFFER_BYTES];                 // payload scratch (BSS): nothing is allocated per publish
     std::string target_, topicTelemetry_, topicStatus_, topicOnline_;    // PubSubClient keeps the host pointer: must outlive connect
     uint64_t lastStatusMs_ = 0;
-    bool bufferSet_ = false, wasUp_ = false, held_ = false;
+    bool bufferSet_ = false, wasUp_ = false, held_ = false, clientSet_ = false;   // clientSet_: connect() attached a network client
 };
 #endif

@@ -145,3 +145,11 @@ instead of an error: the call still did something useful (the console line names
 the tunnel and the watchdog); letting the product implement it (every product would, slightly differently); full-brightness white (about 60 mA
 on a WS2812, on the same weak supplies D20 is about).
 
+
+## D22 (0.5.2): stopClients() never touches a PubSubClient that has no network client
+
+Found on hardware (2026-11-28): with MQTT disabled, `ota check` called `MqttRuntime::hold(true)` -> `stopClients()` ->
+`PubSubClient::disconnect()`, which dereferences its network client; that is attached only by `connect()`, so the device
+crashed (load access fault, address 0) on every OTA check or update. `stopClients()` now disconnects only after
+`connect()` set a client (`clientSet_`). The other PubSubClient calls (`connected`, `publish`, `loop`) already check for a
+missing client. Guarded by a glue lint; the ESP glue has no host test.

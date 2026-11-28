@@ -103,6 +103,17 @@ void test_the_boot_and_the_ota_runtime_apply_the_dev_channel_opt_in() {
     TEST_ASSERT_TRUE(has(o, "otaEffectiveChannel(in.cfg->ota_channel.c_str(), deviceRegistry().profile().allow_dev_channel)"));
     TEST_ASSERT_FALSE_MESSAGE(has(o, "in.cfg->ota_channel.c_str(), manifestUrl_"), "never the raw stored channel");
 }
+void test_mqtt_hold_never_touches_a_client_that_was_never_set() {
+    // PubSubClient::disconnect() dereferences its network client, which is attached only in connect(). With MQTT disabled
+    // (or before the first connect) an OTA check called hold(true) -> stopClients() -> disconnect() on a NULL client and
+    // the device crashed (load access fault, found on hardware 2026-11-28). stopClients must guard the disconnect.
+    const std::string m = glue("mqtt_runtime.cpp");
+    const size_t at = m.find("void MqttRuntime::stopClients()");
+    TEST_ASSERT_TRUE(at != std::string::npos);
+    const std::string body = m.substr(at, m.find("\n}", at) == std::string::npos ? 200 : m.find("}", at) - at + 1);
+    TEST_ASSERT_TRUE_MESSAGE(has(body, "if (clientSet_) client_.disconnect()"), "disconnect only a client that was set");
+    TEST_ASSERT_TRUE_MESSAGE(has(m, "clientSet_ = true"), "connect() records that the client was set");
+}
 void test_the_ota_runtime_lowers_the_tx_power_for_the_download() {
     const std::string o = glue("ota_runtime.cpp");
     const size_t svc = o.find("service_ = new (serviceMem_) OtaService(");
@@ -322,6 +333,7 @@ int main() {
     RUN_TEST(test_ota_checks_and_updates_go_only_through_the_service);
     RUN_TEST(test_the_rollback_override_of_the_ota_library_is_not_redefined_here);
     RUN_TEST(test_the_ota_runtime_lowers_the_tx_power_for_the_download);
+    RUN_TEST(test_mqtt_hold_never_touches_a_client_that_was_never_set);
     RUN_TEST(test_console_output_uses_the_chunked_writer_and_the_tx_timeout_is_never_zero);
     RUN_TEST(test_the_status_lines_show_min_block_and_sheds);
     RUN_TEST(test_the_heap_watermark_is_sampled_every_loop_before_the_product_and_right_after_the_mqtt_handshake);
