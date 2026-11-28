@@ -40,6 +40,10 @@ struct SettingDef {
     bool core = false;                     // set by the library for its own keys
     bool tail = false;                     // core keys listed after the product keys (OTA settings, setup PIN)
     bool console_settable = true;          // the console `set` accepts it (not the setup PIN)
+    // (since 0.7.0) Str only, optional: the values a REMOTE caller may set, '|'-separated (e.g. "stable|beta"); applyRemote() refuses any
+    // other value. The console and the portal are not limited by it (a bench build's console may still select `dev`). Empty: any value
+    // the validators accept. Shown as `choices` by config_get.
+    const char* remote_choices = "";
 };
 
 // A product extends the setup portal. Optional.

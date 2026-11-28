@@ -1,5 +1,6 @@
 // The config registry with a FAKE product ("lamp"): declaration rules, the remote_settable safety rule, defaults, ordering.
 #include <unity.h>
+#include <cstring>
 #include <string>
 #include <vector>
 #include "edc/config_registry.h"
@@ -98,14 +99,54 @@ void test_secrets_are_exactly_the_credentials() {
     const std::vector<std::string> expect = {"wifi_pass", "tunnel_token", "mqtt_pass", "ota_password", "setup_pin"};
     TEST_ASSERT_TRUE(sec == expect);
 }
-void test_no_core_setting_is_remote_settable() {
-    for (const SettingDef& d : deviceRegistry().all()) TEST_ASSERT_FALSE_MESSAGE(d.remote_settable, d.key);
-    CoreConfig c; std::string err;
+// D25: the owner approved remote changes of exactly these core settings (non-secret, non-safety, cannot cut the device off its gateway).
+static const std::vector<std::string> kCoreRemote = {"mqtt_enabled", "mqtt_host", "mqtt_port", "ota_auto", "ota_interval_h", "ota_channel"};
+void test_only_the_approved_core_settings_are_remote_settable() {
+    std::vector<std::string> remote;
     for (const SettingDef& d : deviceRegistry().all()) {
-        TEST_ASSERT_FALSE_MESSAGE(deviceRegistry().isRemoteSettable(d.key), d.key);
+        if (d.remote_settable) remote.push_back(d.key);
+        TEST_ASSERT_EQUAL_MESSAGE(d.remote_settable, deviceRegistry().isRemoteSettable(d.key), d.key);
+    }
+    TEST_ASSERT_TRUE(remote == kCoreRemote);
+    // never: a secret, the gateway (the remote path itself), the name / prefix (identity and topics), TLS, WiFi, the setup PIN
+    for (const char* k : {"device_name", "wifi_ssid", "wifi_pass", "gateway_host", "gateway_port", "gateway_auth", "tunnel_token", "mqtt_tls",
+                          "mqtt_user", "mqtt_pass", "mqtt_prefix", "ota_password", "setup_pin"}) {
+        TEST_ASSERT_FALSE_MESSAGE(deviceRegistry().isRemoteSettable(k), k);
+        CoreConfig c; std::string err;
+        initCoreDefaults(c, "ab12", "12345678");
         CoreConfig before = c;
-        TEST_ASSERT_FALSE_MESSAGE(deviceRegistry().applyRemote(c, d.key, d.def, err), d.key);
-        TEST_ASSERT_TRUE_MESSAGE(before == c, d.key);
+        const SettingDef* d = deviceRegistry().find(k);
+        TEST_ASSERT_FALSE_MESSAGE(deviceRegistry().applyRemote(c, k, d->type == SettingType::Str ? "x" : d->def, err), k);
+        TEST_ASSERT_TRUE_MESSAGE(before == c, k);
+    }
+}
+void test_remote_ota_channel_is_only_stable_or_beta_even_when_the_build_allows_dev() {
+    deviceRegistry().profile().allow_dev_channel = true;           // a bench build: the console may select dev, a remote caller never
+    CoreConfig c; std::string err;
+    initCoreDefaults(c, "ab12", "12345678");
+    TEST_ASSERT_FALSE(deviceRegistry().applyRemote(c, "ota_channel", "dev", err));
+    TEST_ASSERT_EQUAL_STRING("stable", c.ota_channel.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(err.find("stable|beta") != std::string::npos, err.c_str());
+    TEST_ASSERT_TRUE_MESSAGE(deviceRegistry().applyRemote(c, "ota_channel", "beta", err), err.c_str());
+    TEST_ASSERT_EQUAL_STRING("beta", c.ota_channel.c_str());
+}
+void test_remote_ota_auto_takes_its_three_modes_and_interval_its_range() {
+    CoreConfig c; std::string err;
+    initCoreDefaults(c, "ab12", "12345678");
+    TEST_ASSERT_FALSE(deviceRegistry().applyRemote(c, "ota_auto", "sometimes", err));
+    TEST_ASSERT_TRUE_MESSAGE(deviceRegistry().applyRemote(c, "ota_auto", "check", err), err.c_str());
+    TEST_ASSERT_EQUAL_STRING("check", c.ota_auto.c_str());
+    TEST_ASSERT_FALSE(deviceRegistry().applyRemote(c, "ota_interval_h", "0", err));
+    TEST_ASSERT_FALSE(deviceRegistry().applyRemote(c, "ota_interval_h", "8761", err));
+    TEST_ASSERT_TRUE(deviceRegistry().applyRemote(c, "ota_interval_h", "6", err));
+    TEST_ASSERT_EQUAL(6, c.ota_interval_h);
+    TEST_ASSERT_EQUAL_STRING("off|check|install", deviceRegistry().find("ota_auto")->remote_choices);
+    TEST_ASSERT_EQUAL_STRING("stable|beta", deviceRegistry().find("ota_channel")->remote_choices);
+}
+void test_the_ota_auto_settings_apply_without_a_reboot_and_the_rest_need_one() {
+    for (const SettingDef& d : deviceRegistry().all()) {
+        const bool live = !strcmp(d.key, "ota_auto") || !strcmp(d.key, "ota_interval_h");
+        TEST_ASSERT_EQUAL_MESSAGE(!live, d.requires_reboot, d.key);
     }
 }
 
@@ -260,7 +301,10 @@ int main() {
     RUN_TEST(test_core_defaults_equal_a_fresh_config);
     RUN_TEST(test_every_setting_has_a_getter_and_a_setter_that_round_trip_the_default);
     RUN_TEST(test_secrets_are_exactly_the_credentials);
-    RUN_TEST(test_no_core_setting_is_remote_settable);
+    RUN_TEST(test_only_the_approved_core_settings_are_remote_settable);
+    RUN_TEST(test_remote_ota_channel_is_only_stable_or_beta_even_when_the_build_allows_dev);
+    RUN_TEST(test_remote_ota_auto_takes_its_three_modes_and_interval_its_range);
+    RUN_TEST(test_the_ota_auto_settings_apply_without_a_reboot_and_the_rest_need_one);
     RUN_TEST(test_a_product_registers_settings_between_the_core_head_and_tail);
     RUN_TEST(test_resetProduct_removes_only_product_settings_and_the_profile);
     RUN_TEST(test_add_refuses_malformed_or_clashing_declarations_and_registers_nothing);

@@ -46,9 +46,11 @@ std::vector<SettingDef> coreDefs() {
     d.set = [](CoreConfig& c, const std::string& s) { c.gateway_auth = s == "1" ? GatewayAuth::EnrollCode : GatewayAuth::TunnelToken; return true; };
     v.push_back(d);
     d = core("tunnel_token", "tok", SettingType::Str, ""); d.secret = true; STR_FIELD(tunnel_token); v.push_back(d);
-    d = core("mqtt_enabled", "me", SettingType::Bool, "0"); d.hint = "on/off"; BOOL_FIELD(mqtt_enabled); v.push_back(d);
-    d = core("mqtt_host", "mh", SettingType::Str, ""); STR_FIELD(mqtt_host); v.push_back(d);
-    d = core("mqtt_port", "mp", SettingType::U16, "8883"); d.min = 1; d.max = 65535; d.hint = "a number 1..65535"; NUM_FIELD(mqtt_port, uint16_t); v.push_back(d);
+    // D25: remote_settable only for what the owner approved: MQTT on/off, broker and port (never TLS, user, password, prefix) and the OTA schedule
+    d = core("mqtt_enabled", "me", SettingType::Bool, "0"); d.hint = "on/off"; d.remote_settable = true; BOOL_FIELD(mqtt_enabled); v.push_back(d);
+    d = core("mqtt_host", "mh", SettingType::Str, ""); d.hint = "a host name or dotted IPv4 address"; d.remote_settable = true; STR_FIELD(mqtt_host); v.push_back(d);
+    d = core("mqtt_port", "mp", SettingType::U16, "8883"); d.min = 1; d.max = 65535; d.hint = "a number 1..65535"; d.remote_settable = true;
+    NUM_FIELD(mqtt_port, uint16_t); v.push_back(d);
     d = core("mqtt_tls", "mtls", SettingType::Bool, "1"); d.hint = "on/off";
     d.show = [](const CoreConfig& c) { return std::string(c.mqtt_tls ? "yes (TLS, server certificate and host name verified)"
                                                                    : "NO - PLAIN TCP, unencrypted: credentials and data travel in clear text"); };
@@ -60,13 +62,29 @@ std::vector<SettingDef> coreDefs() {
     d.json = [](const CoreConfig& c, JsonObject o) { o["mqtt_prefix"] = cleanText(effectiveMqttPrefix(c)); };
     STR_FIELD(mqtt_prefix); v.push_back(d);
     d = core("ota_password", "ota", SettingType::Str, ""); d.secret = true; STR_FIELD(ota_password); v.push_back(d);
-    d = core("ota_auto", "oauto", SettingType::Str, OTA_DEFAULT_AUTO); d.tail = true;
+    d = core("ota_auto", "oauto", SettingType::Str, OTA_DEFAULT_AUTO); d.tail = true; d.hint = "off, check or install";
+    d.remote_settable = true; d.remote_choices = "off|check|install"; d.requires_reboot = false;   // applied at once (OtaService::setAuto)
     d.show = [](const CoreConfig& c) { return cleanText(c.ota_auto) + (c.ota_auto == "off" ? " (no automatic update checks)" : ""); };
     STR_FIELD(ota_auto); v.push_back(d);
-    d = core("ota_interval_h", "oint", SettingType::U32, "24"); d.tail = true; d.min = 1; d.max = OTA_INTERVAL_H_MAX; NUM_FIELD(ota_interval_h, uint32_t); v.push_back(d);
-    d = core("ota_channel", "ochan", SettingType::Str, OTA_DEFAULT_CHANNEL); d.tail = true; STR_FIELD(ota_channel); v.push_back(d);
+    d = core("ota_interval_h", "oint", SettingType::U32, "24"); d.tail = true; d.min = 1; d.max = OTA_INTERVAL_H_MAX; d.hint = "hours 1..8760";
+    d.remote_settable = true; d.requires_reboot = false; NUM_FIELD(ota_interval_h, uint32_t); v.push_back(d);
+    // remotely never `dev`, whatever the build allows on its console (D17, D25)
+    d = core("ota_channel", "ochan", SettingType::Str, OTA_DEFAULT_CHANNEL); d.tail = true; d.hint = "stable or beta";
+    d.remote_settable = true; d.remote_choices = "stable|beta"; STR_FIELD(ota_channel); v.push_back(d);
     d = core("setup_pin", "pin", SettingType::Str, ""); d.tail = true; d.secret = true; d.console_settable = false; STR_FIELD(setup_pin); v.push_back(d);
     return v;
+}
+
+bool choiceListHas(const char* list, const std::string& v) {     // "a|b|c" contains v exactly
+    const char* p = list;
+    while (*p) {
+        const char* e = strchr(p, '|');
+        const size_t n = e ? (size_t)(e - p) : strlen(p);
+        if (n == v.size() && !strncmp(p, v.data(), n)) return true;
+        if (!e) break;
+        p = e + 1;
+    }
+    return false;
 }
 
 bool validKey(const char* k) {
@@ -147,6 +165,10 @@ bool ConfigRegistry::applyRemote(CoreConfig& c, const std::string& key, const st
     if (!remoteAllowed(*d)) { err = "this setting is not remotely changeable"; return false; }
     std::string canon;
     if (!parse(*d, value, canon)) { err = std::string(d->key) + " must be " + (*d->hint ? d->hint : "a valid value"); return false; }
+    if (d->remote_choices && *d->remote_choices && !choiceListHas(d->remote_choices, canon)) {
+        err = std::string(d->key) + " must be one of " + d->remote_choices + " (remotely)";
+        return false;
+    }
     std::unique_ptr<CoreConfig> copy = c.clone();
     if (!d->set(*copy, canon)) { err = std::string(d->key) + " was rejected"; return false; }
     std::vector<std::string> errs = validate(*copy);
