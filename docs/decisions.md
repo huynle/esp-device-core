@@ -209,3 +209,30 @@ if not, MQTT now says so instead of waiting silently), the handshake transient a
 `MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT` reaches the same heap mbedTLS uses (it is what `CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC` calls). A
 product that must have MQTT may add its own fallback (e.g. reboot when MQTT has been down for low memory for N minutes with the outputs off);
 the library does not.
+
+## D25 (0.7.0): `config_get` / `config_set`: remote changes of approved, non-secret, non-safety settings
+
+The owner approved remote changes of settings that are neither secret nor safety-relevant and cannot cut a unit off its gateway. Two runtime tools,
+registered for every product next to `identify`. **Which configuration:** values and `config_hash` are the RUNNING (boot) configuration, so the hash
+is the retained status's; the SAVED configuration (store) is read on every call and shown as `saved_config_hash`, `restart_pending` and per-key
+`pending`, because the console may have saved a change that waits for a reboot. **Lost updates:** `config_set` starts from the saved configuration
+and refuses (`config_changed`) unless its hash is `expect_config_hash`, so it never overwrites a change it did not see (the hash leaves secrets out,
+which is fine: no secret is remotely settable). **One write path:** every key goes through `ConfigRegistry::applyRemote`, which re-checks
+`remote_settable`, secret and safety (D4); the whole result is validated and saved in one write; any refusal changes nothing. **Approved core keys:**
+`mqtt_enabled`, `mqtt_host`, `mqtt_port`, `ota_auto`, `ota_interval_h`, `ota_channel`; never `gateway_*`, `tunnel_token` (the remote path itself),
+`mqtt_tls` (a downgrade to clear text), `mqtt_user`/`mqtt_pass`, `device_name`/`mqtt_prefix` (identity and topics), `wifi_*`, `setup_pin`,
+`ota_password`. `ota_tx_power_dbm` is a product profile field, not a setting (D20), so it is not offered. **`dev` stays local:** a new
+`SettingDef::remote_choices` limits remote values ("stable|beta"), enforced in `applyRemote`, so even a bench build whose console may select `dev`
+(D17) never takes it remotely. **Live vs restart:** a changed setting declared `requires_reboot = false` is also written into the running config
+(core: the OTA schedule, re-armed through `OtaService::setAuto`); the rest is listed in `restart_required`. The MQTT keys are not applied live: the MQTT
+client keeps pointers into the host string and turning a TLS session on at run time is the memory risk D20/MQTT shedding already manage at boot;
+the tool never reboots, the caller decides. **Busy:** refused while an OTA update is queued, downloading, verifying, rebooting or in its self-test
+(`OtaService::busy()`). The console's and portal's copies adopt the saved keys (`Console::adoptSaved`), so a later console `save` does not undo a
+remote change. **Memory:** `config_get` streams one setting at a time and holds one copy of the saved configuration; `config_set` holds the base and
+working copies (plus `applyRemote`'s transient one) and replies with a small document; keys and counts are bounded (16 keys, 32 characters) so an
+unknown key named in `errors` stays small. The core gained `propMap` (a free-form `{key: scalar}` argument) because a strict object schema cannot
+describe a product's keys. **Rejected:** a per-key schema of the remote keys (unknown keys would become JSON-RPC errors instead of per-key reasons),
+comparing `expect_config_hash` with the running hash (a pending console save would be silently overwritten), applying every key live (MQTT host
+strings are referenced by the client), rebooting after a save (a remote caller should not be able to restart a unit that may be driving an output),
+and `"empty"` for an unset secret (the console, portal and provision already say `"unset"`).
+

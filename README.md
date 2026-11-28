@@ -26,6 +26,7 @@ firmware, so every part has run on real hardware:
 | OTA TX power | WiFi TX power lowered during an OTA download (`ota_tx_power_dbm`, default 11 dBm) and restored afterwards: a mitigation for weak supplies | 0.5.0 |
 | `identify` | MCP tool + console command: a non-blocking blink of the board's LED (single colour or WS2812) to find the unit, with its id and name on the console | 0.5.0 |
 | `ota_status` identity | `device_id` (the MAC) and `device_name` first in `ota_status`, so a fleet tool checks which unit answers before it installs | 0.5.1 |
+| Remote settings | `config_get` (every setting, secrets only set/unset, running and saved hash) and `config_set` (approved non-secret, non-safety keys, all or nothing, hash-guarded, no reboot) | 0.7.0 |
 
 A product writes only what is its own: its settings, its tools, its telemetry fields and its OTA policy. See [docs/integration.md](docs/integration.md).
 

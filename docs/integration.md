@@ -62,8 +62,11 @@ that read fails (out of memory), the line is replaced by `[log line dropped: a s
 `product` and `board` keys of the retained MQTT status, see [The retained status message](#the-retained-status-message)), `portal_title`, `nvs_namespace`, an
 optional `IPortalExtension` (HTML fields and their form handling) and console commands (`ConsoleCommandDef`).
 
-`remote_settable` is the flag a future remote-settings tool will use. It defaults to **false**, `add()` refuses it on a secret or a safety setting, and
-`applyRemote()` checks it again. Do not set it on anything that could harm a person or a device if an attacker with a stolen token changed it.
+`remote_settable` is the flag `config_set` uses (see [Remote settings](#remote-settings-config_get-and-config_set-since-070)). It defaults to **false**,
+`add()` refuses it on a secret or a safety setting, and `applyRemote()` checks it again. Do not set it on anything that could harm a person or a device if
+an attacker with a stolen token changed it. `requires_reboot = false` on a remote-settable setting means `config_set` also writes it into the running
+(boot) configuration at once, so the product must read that field live; leave it `true` when the product reads it only at boot. `remote_choices`
+("a|b|c", Str only) limits what a remote caller may set; the console is not limited by it.
 
 ## 3. The tunnel and the tools
 
@@ -75,11 +78,12 @@ mcp.addTool({"lamp_set", "Set the lamp", "Set the brightness.", /*readOnly*/fals
 rt.attachMcp(mcp, &platformInfo, EDC_MIN_FREE_BLOCK);
 ```
 
-The runtime registers `device_logs` and `identify` on the same server in `attachMcp` (see [Debugging without a cable](#debugging-without-a-cable) and
-[Finding a board](#finding-a-board-identify)); do not register tools with those names (a product tool named `identify` registered first wins, and the
-runtime logs a warning).
+The runtime registers `device_logs`, `identify`, `config_get` and `config_set` on the same server in `attachMcp` (see [Debugging without a cable](#debugging-without-a-cable),
+[Finding a board](#finding-a-board-identify) and [Remote settings](#remote-settings-config_get-and-config_set-since-070)); do not register tools with those
+names (a product tool registered first wins, and the runtime logs a warning).
 
-`propsFn` returns the argument schema (`propNum`, `propInt`, `propStr`, `propBoolDef`, `propObject`); the core validates arguments against it before `runFn` runs, builds
+`propsFn` returns the argument schema (`propNum`, `propInt`, `propStr`, `propBoolDef`, `propObject`, and since 0.7.0 `propMap` for a free-form
+`{key: scalar}` object whose keys the tool checks itself); the core validates arguments against it before `runFn` runs, builds
 it on demand and frees it, and streams `tools/list` one tool at a time. `runFn` fills `call.doc()` and calls `call.reply(isError)`, or streams with
 `call.replyStream(gen)` for a large result. Set `heapExempt` on the one tool that must still work when memory is too low to serve anything else (the tool that switches
 something off). The generic OTA tools are `OtaMcpTools`.
@@ -410,10 +414,84 @@ Pin esp-fleet-ota to `ecf779377e5a232b3ecf6b68fea16140a3db7100` (same code as 80
 pins, so exactly one copy is installed. Nothing else: `ota_status` gains `device_id` / `device_name` by itself through `beginOta`. A console host or
 tool of its own that formats the OTA status sizes its buffer with `OTA_STATUS_JSON_MAX`.
 
+## Remote settings (`config_get` and `config_set`, since 0.7.0)
+
+Registered by the runtime for every product (D25). `config_get` is read-only (`readOnlyHint: true`, no arguments). `config_set` writes
+(`readOnlyHint: false`, `destructiveHint: true`, `idempotentHint: false`, `openWorldHint: false`); a gateway should ask its owner before every
+call. Neither ever returns a secret's value, and neither reboots.
+
+Which configuration: values and `config_hash` are those of the **running** configuration (the one this boot uses; `config_hash` equals the retained
+status's `config_hash`). The **saved** configuration (flash, what the next boot uses) is read from the store each call: `saved_config_hash`,
+`restart_pending` (saved differs from running, secrets included) and, per setting whose saved value differs, `pending`.
+
+```json
+{"device_id":"a0:b1:c2:d3:e4:f5","device_name":"lamp-e4f5","source":"running","config_hash":"5910...53fe","saved_config_hash":"eda9...08d2",
+ "restart_pending":true,"settings":[
+  {"key":"wifi_pass","type":"string","value":"set","remote_settable":false,"secret":true,"safety":false,"requires_reboot":true},
+  {"key":"mqtt_host","type":"string","value":"","pending":"broker.example.com","remote_settable":true,"secret":false,"safety":false,"requires_reboot":true,"hint":"a host name or dotted IPv4 address"},
+  {"key":"mqtt_port","type":"u16","value":8883,"remote_settable":true,"secret":false,"safety":false,"requires_reboot":true,"hint":"a number 1..65535","min":1,"max":65535},
+  {"key":"ota_channel","type":"string","value":"stable","remote_settable":true,"secret":false,"safety":false,"requires_reboot":true,"hint":"stable or beta","choices":["stable","beta"]},
+  ...]}
+```
+
+Every registered setting is listed in registry order. `type` is `string`, `bool`, `u8`, `u16` or `u32`; numbers carry `min`/`max`; a secret's
+`value` (and `pending`) is only `"set"` or `"unset"`; a string value longer than 256 bytes is cut (`"truncated": true`); `choices` are the values a
+remote caller may set. `saved_config_hash` is `null` when nothing is stored.
+
+`config_set` arguments:
+
+| Argument | Type | Meaning |
+|---|---|---|
+| `changes` | object, 1..16 keys of at most 32 characters | `{"<key>": <value>}`; a value is a string, a whole number or true/false (true/false only for a bool setting) |
+| `expect_config_hash` | string, 64 lowercase hex | `saved_config_hash` from `config_get` (equal to `config_hash` unless a change waits for a restart) |
+
+All or nothing: it starts from the saved configuration (with the boot's dev-channel fallback, D17), refuses when its hash is not `expect_config_hash`,
+changes each key through `ConfigRegistry::applyRemote` (in request order; every key is checked so all problems are reported at once), validates the
+whole result and saves it in **one** write. Settings with `requires_reboot = false` are also applied to the running configuration (`applied`; in the
+core that is `ota_auto` and `ota_interval_h`, passed to `OtaService::setAuto`); the others are in `restart_required` and take effect after the next
+restart. The console's and the portal's editing copies take the saved values of the changed keys (unsaved console edits of other keys stay).
+
+```json
+{"ok":true,"code":"saved","errors":{},"restart_required":["mqtt_enabled","mqtt_host"],"applied":["ota_auto"],"rebooting":false,
+ "device_id":"a0:b1:c2:d3:e4:f5","device_name":"lamp-e4f5","config_hash":"eda9...08d2","running_config_hash":"5910...53fe"}
+{"ok":false,"code":"invalid","errors":{"gateway_host":"this setting is not remotely changeable","ota_channel":"must be one of stable|beta (remotely)",
+ "mqtt_port":"must be a number 1..65535"},"restart_required":[],"applied":[],"rebooting":false,"device_id":"a0:b1:c2:d3:e4:f5","device_name":"lamp-e4f5","detail":"nothing was changed"}
+```
+
+`config_hash` in the reply is the new saved hash (the base for the next `config_set`), `running_config_hash` the running one (what the status
+publishes until the restart). Codes (every refusal is a tool error, `isError: true`, and changes nothing):
+
+| Code | When |
+|---|---|
+| `saved` | saved; see `applied` / `restart_required` |
+| `unchanged` | every value was already the saved one; nothing written (`ok: true`) |
+| `invalid` | a key is unknown, not remote-settable (every secret, every safety setting, `gateway_*`, `tunnel_token`, `mqtt_tls`, `mqtt_user`, `device_name`, `mqtt_prefix`, `setup_pin`, `wifi_*`, `ota_password`), has a bad value or type, or the whole configuration does not validate; `errors{key: reason}`, never the value |
+| `config_changed` | the saved configuration is no longer `expect_config_hash` (`config_hash` names the current one); read it again |
+| `busy` | an OTA update is queued, downloading, verifying, rebooting or waiting for its self-test (`detail: ota_in_progress`) |
+| `bad_request` | `expect_config_hash` not 64 lowercase hex, `changes` empty, more than 16 keys, or a key longer than 32 characters |
+| `store_failed` | the saved configuration could not be read or written |
+
+Core keys a remote caller may change: `mqtt_enabled`, `mqtt_host`, `mqtt_port`, `ota_auto` (off, check, install; applied at once), `ota_interval_h`
+(1..8760; applied at once) and `ota_channel` (**stable or beta only**, also on a bench build whose console allows `dev`). A product opts its own
+settings in with `remote_settable`. The console logs `[config] config_set saved: <keys>; restart needed for: <keys>` (names only).
+
+Memory (`test_memory_budget`): `config_get` streams one setting at a time and holds one copy of the saved configuration: core plus 4 product settings,
+largest allocation 2120 B (the tunnel's frame buffer, as for `device_logs`), peak 6.3 KB (2.0 KB of it the copy); with 40 product strings of 300 B
+the peak is the 14 KB copy plus the same 4.6 KB. `config_set` holds the saved base, the working copy and `applyRemote`'s transient copy, plus the
+request: 4 changes on the small product, largest allocation 1544 B, peak 6.8 KB. Keep a product's configuration small: on a C3 with about 37 KB free
+next to two TLS sessions, `config_set` costs about three copies of it plus 4 KB.
+
+### What a product changes for 0.7.0
+
+Nothing is required: `config_get` / `config_set` appear by themselves through `attachMcp`, and only the core keys above are remote-settable. To let a
+remote caller change a product setting, set `remote_settable = true` (never on a secret or safety setting; `add()` refuses) and, if the product
+reads the field live, `requires_reboot = false`. A gateway policy should treat `config_get` as read-only and ask the owner for every `config_set`.
+A console host of its own (not `DeviceRuntime`) that wants the console to keep remote changes calls `Console::adoptSaved` from `ConfigToolsHooks::saved`.
+
 ## What the host tests cannot show
 
 Everything under `src/edc/esp/` needs a device: the panic hook really being called (the `--wrap` flag) and the registers it reads, the RTC no-init record
 surviving a panic, a task-watchdog and an interrupt-watchdog reset on each chip (and being gone after a power cycle), the log mutex with other tasks printing, the TLS handshakes against a real server and the CA bundle, WiFi and the setup AP on real phones, NVS persistence across power loss,
-USB-CDC behaviour, the watchdog around blocking handshakes, the heap with two TLS sessions (and whether a session really fits at the D24 start thresholds), the OTA download and bootloader rollback, the TX power really changing during a download (and the restore line after a failed one), whether a lower
+USB-CDC behaviour, `config_set` writing NVS and the live OTA schedule change on a unit, the watchdog around blocking handshakes, the heap with two TLS sessions (and whether a session really fits at the D24 start thresholds), the OTA download and bootloader rollback, the TX power really changing during a download (and the restore line after a failed one), whether a lower
 TX power actually keeps a unit on a weak supply alive, and the LED itself (the WS2812 colour and timing through `rgbLedWrite`, the pin numbers of each dev kit, an active-low LED). `test_glue_lints` pins the properties that must never
 regress (certificate checks, no secret in a log line, the CA bundle on every session) by reading the source, and the example builds for both chips; that is the extent of automated coverage.

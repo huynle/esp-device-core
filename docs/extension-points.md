@@ -4,7 +4,7 @@ Where a product, or a later version of this library, plugs in. Each one is an ex
 
 | Extension point | Where | What a product does | Reserved for later |
 |---|---|---|---|
-| **Config registry** | `ConfigRegistry::add(SettingDef)`, `ProductProfile` | declares its settings (key, NVS key, type, default, range, validation, secret, safety, reboot need, `remote_settable`), console commands, portal fields | a `device_config` MCP tool built on `applyRemote()` |
+| **Config registry** | `ConfigRegistry::add(SettingDef)`, `ProductProfile` | declares its settings (key, NVS key, type, default, range, validation, secret, safety, reboot need, `remote_settable`), console commands, portal fields | `config_get` / `config_set` (0.7.0) are built on `applyRemote()`; `remote_choices` limits remote values |
 | **Tool registry** | `McpServer::addTool(ToolDef)`, `ToolCall` | registers its tools; each has a lazily built schema, a handler, annotations and an optional heap-guard exemption | core tools such as `device_info` registered with the same call |
 | **Telemetry field provider** | `ITelemetrySource`, `MqttRuntimeHooks` | supplies the sequence, the sample time and the payload formatter; supplies the retained status document (the runtime adds the identity keys, see integration.md) | more core status keys (only ever added) |
 | **Board LED** | `DeviceBoard` (`ledPin`, `ledKind`), `ILedDriver` | names its LED pin and kind (active high / active low / WS2812); the runtime drives the status pattern and `identify` through one frame writer | |
