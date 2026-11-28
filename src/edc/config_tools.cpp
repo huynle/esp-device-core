@@ -50,9 +50,8 @@ void jstr(ByteOut& o, const char* s, size_t n) {
 }
 void jstr(ByteOut& o, const char* s) { jstr(o, s, strlen(s)); }
 
-// The value of `d` in `c` as JSON. A secret: "set" / "unset" only. Returns true when a string was cut at CONFIG_GET_VALUE_MAX.
-bool value(ByteOut& o, const SettingDef& d, const CoreConfig& c) {
-    const std::string v = d.get(c);
+// The canonical value `v` of `d` as JSON. A secret: "set" / "unset" only. Returns true when a string was cut at CONFIG_GET_VALUE_MAX.
+bool value(ByteOut& o, const SettingDef& d, const std::string& v) {
     if (d.secret) { jstr(o, maskSecret(v)); return false; }
     if (d.type == SettingType::Bool) { o.raw(v == "1" ? "true" : "false"); return false; }
     if (d.type != SettingType::Str) { o.raw(v); return false; }
@@ -137,9 +136,15 @@ void ConfigTools::runGet(void* self, ToolCall& call) {
             first = false;
             o.raw("{\"key\":"); jstr(o, d.key);
             o.raw(",\"type\":\""); o.raw(typeName(d.type)); o.raw("\"");
-            o.raw(",\"value\":");
-            if (value(o, d, run)) o.raw(",\"truncated\":true");
-            if (sv && d.get(*sv) != d.get(run)) { o.raw(",\"pending\":"); value(o, d, *sv); }
+            {                                                        // at most two values alive: the running one and the saved one
+                const std::string cur = d.get(run);
+                o.raw(",\"value\":");
+                if (value(o, d, cur)) o.raw(",\"truncated\":true");
+                if (sv) {
+                    const std::string next = d.get(*sv);
+                    if (next != cur) { o.raw(",\"pending\":"); value(o, d, next); }
+                }
+            }
             o.raw(ConfigRegistry::remoteAllowed(d) ? ",\"remote_settable\":true" : ",\"remote_settable\":false");
             o.raw(d.secret ? ",\"secret\":true" : ",\"secret\":false");
             o.raw(d.safety ? ",\"safety\":true" : ",\"safety\":false");

@@ -346,6 +346,20 @@ void test_mqtt_probes_room_for_both_tls_record_buffers_before_it_connects() {
     TEST_ASSERT_TRUE(has(m, "MBEDTLS_SSL_OUT_CONTENT_LEN + MQTT_TLS_RECORD_OVERHEAD"));
 }
 
+// D25: config_get / config_set are the runtime's, for every product, on the store and the BOOT config (whose hash the status publishes),
+// refused while an OTA update runs, the OTA schedule applied live, and the console's and portal's copies told about the saved change.
+void test_the_runtime_registers_the_config_tools_on_the_boot_config_and_refuses_them_during_an_ota() {
+    const std::string r = glue("device_runtime.cpp");
+    TEST_ASSERT_TRUE(has(r, "configTools_(store, boot)"));
+    const size_t attach = r.find("void DeviceRuntime::attachMcp(");
+    const size_t reg = r.find("attachConfigTools(mcp);", attach);
+    TEST_ASSERT_TRUE_MESSAGE(reg != std::string::npos && reg < r.find("tunnel_.setSession(", attach), "registered before the tunnel serves the server");
+    TEST_ASSERT_TRUE(has(r, "return s && s->busy() ? \"ota_in_progress\" : \"\";"));
+    TEST_ASSERT_TRUE(has(r, "s->setAuto(m, boot_.ota_interval_h);"));
+    TEST_ASSERT_TRUE(has(r, "console_->adoptSaved(saved, changed);"));
+    TEST_ASSERT_TRUE(has(r, "d->set(portalCfg_, d->get(saved));"));
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_the_glue_sources_are_found);
@@ -367,6 +381,7 @@ int main() {
     RUN_TEST(test_every_glue_line_goes_through_the_log_ring);
     RUN_TEST(test_the_runtime_masks_all_three_configs_and_registers_device_logs_for_every_product);
     RUN_TEST(test_the_runtime_registers_identify_for_every_product_and_drives_the_led_through_it);
+    RUN_TEST(test_the_runtime_registers_the_config_tools_on_the_boot_config_and_refuses_them_during_an_ota);
     RUN_TEST(test_the_crash_record_lives_in_rtc_noinit_and_the_hook_is_armed_first_in_setup);
     RUN_TEST(test_the_example_links_the_panic_hook);
     RUN_TEST(test_no_private_or_product_specific_names_in_the_library);

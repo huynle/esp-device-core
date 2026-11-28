@@ -7,9 +7,11 @@
 #include "edc/testing/memory_budget.h"
 #include <unity.h>
 #include <memory>
+#include <utility>
 #include <string>
 #include <vector>
 #include "edc/config_registry.h"
+#include "edc/config_tools.h"
 #include "edc/device_status.h"
 #include "edc/identify.h"
 #include "edc/log_ring.h"
@@ -329,6 +331,161 @@ void test_the_identity_itself_is_a_few_small_strings() {
     TEST_ASSERT_EQUAL_MESSAGE(baseline, mem::live, "nothing kept");
 }
 
+// ---------------------------------------------------------------- config_get / config_set (D25)
+// The realistic case: the core settings at their longest values plus a few product settings. The worst case of the registry: 40 product
+// string settings of 300 B each (config_get streams one setting at a time; what grows with the registry is the configuration copies only).
+static const size_t kBig = 40, kBigLen = 300;
+struct BigConfig : CoreConfig {
+    std::string s[kBig];
+    std::unique_ptr<CoreConfig> clone() const override { return std::unique_ptr<CoreConfig>(new BigConfig(*this)); }
+    void assignFrom(const CoreConfig& o) override { *this = static_cast<const BigConfig&>(o); }
+    bool equals(const CoreConfig& o) const override {
+        const BigConfig& b = static_cast<const BigConfig&>(o);
+        if (!coreEquals(o)) return false;
+        for (size_t i = 0; i < kBig; i++) if (s[i] != b.s[i]) return false;
+        return true;
+    }
+};
+template <size_t I> static std::string bigGet(const CoreConfig& c) { return static_cast<const BigConfig&>(c).s[I]; }
+template <size_t I> static bool bigSet(CoreConfig& c, const std::string& v) { static_cast<BigConfig&>(c).s[I] = v; return true; }
+static char gBigKeys[kBig][24], gBigNvs[kBig][8];
+template <size_t... I> static void registerBig(size_t count, std::index_sequence<I...>) {
+    using G = std::string (*)(const CoreConfig&);
+    using St = bool (*)(CoreConfig&, const std::string&);
+    const G gets[] = {&bigGet<I>...};
+    const St sets[] = {&bigSet<I>...};
+    for (size_t i = 0; i < count; i++) {
+        snprintf(gBigKeys[i], sizeof gBigKeys[i], "product_setting_%02u", (unsigned)i);
+        snprintf(gBigNvs[i], sizeof gBigNvs[i], "p%02u", (unsigned)i);
+        SettingDef d;
+        d.key = gBigKeys[i]; d.nvs_key = gBigNvs[i]; d.type = SettingType::Str; d.def = "";
+        d.remote_settable = true; d.requires_reboot = i % 2 == 0;
+        d.hint = "a product value with a hint of a realistic length, shown by config_get";
+        d.get = gets[i]; d.set = sets[i];
+        TEST_ASSERT_TRUE(deviceRegistry().add(d));
+    }
+}
+struct ConfigRig {
+    BigConfig running;
+    MemConfigStoreT<BigConfig> store;
+    McpServer server;
+    ConfigTools tools{store, running};
+    std::unique_ptr<TunnelSession> session;
+    ConfigRig(size_t productSettings, size_t valueLen) {
+        mem::Pause p;
+        deviceRegistry().resetProduct();
+        registerBig(productSettings, std::make_index_sequence<kBig>());
+        CoreConfig* c = statusCfg();                                   // the core at its longest values
+        running.assignFrom(BigConfig());
+        static_cast<CoreConfig&>(running) = *c;
+        running.wifi_pass = std::string(63, 'w'); running.tunnel_token = "mgt_" + std::string(124, 't'); running.mqtt_pass = std::string(64, 'm');
+        for (size_t i = 0; i < productSettings; i++) running.s[i] = std::string(valueLen, (char)('a' + i % 26));
+        store.data = running;
+        store.present = true;
+        tools.setDeviceId("a0:b1:c2:d3:e4:f5");
+        TEST_ASSERT_TRUE(tools.registerWith(server));
+        session.reset(new TunnelSession(server, [](const std::string& f) { C.onFrame(f); }));
+    }
+    ~ConfigRig() { mem::Pause p; session.reset(); deviceRegistry().resetProduct(); }
+    Measured handle(const std::string& body) {
+        std::string frame = reqFrame(7, body);
+        C.reset();
+        mem::resetWindow();
+        const size_t baseline = mem::live;
+        session->onFrame(frame.data(), frame.size());
+        return {mem::maxSingle, mem::peak - baseline};
+    }
+    size_t cloneBytes() {                                              // what one copy of this configuration costs on the heap
+        mem::resetWindow();
+        const size_t baseline = mem::live;
+        { std::unique_ptr<CoreConfig> c = running.clone(); }
+        return mem::peak - baseline;
+    }
+};
+static std::string configSetBody(ConfigRig& r, size_t n, size_t valueLen) {
+    mem::Pause p;
+    std::string ch = "{";
+    for (size_t i = 0; i < n; i++) ch += std::string(i ? "," : "") + "\"" + gBigKeys[i] + "\":\"" + std::string(valueLen, 'z') + "\"";
+    return rpc("tools/call", ("{\"name\":\"config_set\",\"arguments\":{\"changes\":" + ch + "},\"expect_config_hash\":\"" +
+                              configHash(r.running) + "\"}}").c_str());
+}
+static size_t gConfigGetOverhead = 0;
+static void reportConfig(const char* what, const Measured& m, size_t clone, size_t maxSingle, size_t peakLimit) {
+    char msg[200];
+    snprintf(msg, sizeof msg, "%s: max single %zu B (limit %zu), peak %zu B (limit %zu), one config copy %zu B, body %zu B", what, m.maxSingle,
+             maxSingle, m.peakExtra, peakLimit, clone, C.body.size());
+    TEST_MESSAGE(msg);
+    TEST_ASSERT_TRUE_MESSAGE(C.orderOk && C.ended && !C.endedWithError && C.status == 200, what);
+    TEST_ASSERT_TRUE_MESSAGE(m.maxSingle <= maxSingle, msg);
+    TEST_ASSERT_TRUE_MESSAGE(m.peakExtra <= peakLimit, msg);
+    mem::Pause p;
+    JsonDocument v;
+    TEST_ASSERT_FALSE_MESSAGE(deserializeJson(v, C.body), what);
+    TEST_ASSERT_FALSE_MESSAGE(v["result"]["isError"].as<bool>(), C.body.c_str());
+}
+void test_config_get_of_the_core_and_a_small_product_stays_inside_the_budget() {
+    ConfigRig r(4, 32);
+    const size_t clone = r.cloneBytes();
+    r.handle(call("config_get"));
+    const Measured m = r.handle(call("config_get"));
+    // 2120 B is the tunnel's own frame buffer (the same largest allocation as device_logs, D14), not the tool's
+    reportConfig("config_get (core + 4 product settings)", m, clone, 2176, clone + 4608);
+    gConfigGetOverhead = m.peakExtra - clone;
+}
+void test_config_get_of_the_worst_case_registry_streams_and_holds_only_one_config_copy() {
+    ConfigRig r(kBig, kBigLen);
+    const size_t clone = r.cloneBytes();
+    r.handle(call("config_get"));
+    const Measured m = r.handle(call("config_get"));
+    // largest allocation: the bigger of one value and one string of the copy; peak: the saved copy + a few KB, however many settings
+    reportConfig("config_get (core + 40 x 300 B settings)", m, clone, 2176, clone + 5120);
+    // beyond the copy, 36 more settings of 10x the length cost at most one value more: the reply is streamed, not built
+    char msg[120];
+    snprintf(msg, sizeof msg, "config_get overhead beyond the saved copy: %zu B (small product: %zu B)", m.peakExtra - clone, gConfigGetOverhead);
+    TEST_MESSAGE(msg);
+    TEST_ASSERT_TRUE_MESSAGE(gConfigGetOverhead > 0 && m.peakExtra - clone <= gConfigGetOverhead + 512, msg);
+    TEST_ASSERT_TRUE_MESSAGE(C.body.size() > 2 * kBig * CONFIG_GET_VALUE_MAX, "every value is in the reply (twice: text + structured)");
+}
+void test_config_set_of_the_core_and_a_small_product_stays_inside_the_budget() {
+    ConfigRig r(4, 32);
+    const size_t clone = r.cloneBytes();
+    const std::string body = configSetBody(r, 4, 32);
+    const Measured m = r.handle(body);
+    reportConfig("config_set (4 changes)", m, clone, 2048, 8192);
+    mem::Pause p;
+    JsonDocument v;
+    deserializeJson(v, C.body);
+    TEST_ASSERT_EQUAL_STRING("saved", v["result"]["structuredContent"]["code"] | "");
+}
+void test_config_set_of_the_worst_case_registry_holds_a_bounded_number_of_config_copies() {
+    ConfigRig r(kBig, kBigLen);
+    const size_t clone = r.cloneBytes();
+    const std::string body = configSetBody(r, CONFIG_SET_MAX_CHANGES, 200);
+    const Measured m = r.handle(body);
+    // the saved base, the working copy and applyRemote's transient copy, plus the request and the reply documents
+    reportConfig("config_set (16 changes, core + 40 x 300 B settings)", m, clone, 4096, 3 * clone + 8192);
+}
+void test_bad_alloc_never_escapes_config_get_or_config_set() {
+    int e500 = 0, mid = 0, dropped = 0;
+    {
+        ConfigRig r(4, 32);
+        TunnelSession* keep = T;
+        T = r.session.get();                                           // sweepFailures drives T
+        sweepFailures(call("config_get"), false, &e500, &mid, &dropped);
+        T = keep;
+    }
+    {
+        ConfigRig r(4, 32);
+        TunnelSession* keep = T;
+        T = r.session.get();
+        const std::string body = configSetBody(r, 2, 16);
+        // the first run that gets through saves, so later runs answer config_changed: both paths are swept
+        sweepFailures(body, false, &e500, &mid, &dropped);
+        T = keep;
+    }
+    TEST_ASSERT_TRUE(e500 + mid + dropped > 0);
+}
+
 // ---------------------------------------------------------------- the low-memory guard
 void test_the_heap_guard_refuses_with_503_and_allocates_almost_nothing() {
     size_t largest = 1000;
@@ -370,5 +527,10 @@ int main() {
     RUN_TEST(test_the_config_hash_streams_and_allocates_only_one_value_at_a_time);
     RUN_TEST(test_adding_the_identity_to_the_status_allocates_nothing);
     RUN_TEST(test_the_identity_itself_is_a_few_small_strings);
+    RUN_TEST(test_config_get_of_the_core_and_a_small_product_stays_inside_the_budget);
+    RUN_TEST(test_config_get_of_the_worst_case_registry_streams_and_holds_only_one_config_copy);
+    RUN_TEST(test_config_set_of_the_core_and_a_small_product_stays_inside_the_budget);
+    RUN_TEST(test_config_set_of_the_worst_case_registry_holds_a_bounded_number_of_config_copies);
+    RUN_TEST(test_bad_alloc_never_escapes_config_get_or_config_set);
     return UNITY_END();
 }

@@ -7,7 +7,7 @@ DeviceRuntime::DeviceRuntime(const char* fwVersion, const DeviceBoard& board, IC
                              CoreConfig& portal, const DeviceHooks& hooks)
     : fwVersion_(fwVersion), board_(board), store_(store), boot_(boot), work_(work), portalCfg_(portal), hooks_(hooks),
       identify_([this]() { return nowMs(); }, [](const char* line) { edcLog().println(line); }), led_(board.ledPin, board.ledKind), ledWriter_(led_),
-      tunnel_(boot), mqtt_(boot, heap_) {}
+      tunnel_(boot), mqtt_(boot, heap_), configTools_(store, boot) {}
 
 void DeviceRuntime::BoardLed::write(LedColor c) {
     if (pin_ < 0) return;
@@ -22,8 +22,38 @@ void DeviceRuntime::attachMcp(McpServer& mcp, IPlatformInfo* platform, size_t mi
     addDeviceLogsTool(mcp, edcConsoleLog());                                              // every product gets device_logs
     if (!addIdentifyTool(mcp, identify_))                                                 // and identify (read-only: the LED only)
         edcLog().println("[identify] warning: the product already has a tool named identify; the runtime's is not registered");
+    attachConfigTools(mcp);                                                               // and config_get / config_set (D25)
     session_.reset(new TunnelSession(mcp, [this](const std::string& f) { tunnel_.sendText(f); }));
     tunnel_.setSession(session_.get());
+}
+
+void DeviceRuntime::attachConfigTools(McpServer& mcp) {
+    configTools_.setDeviceId(deviceId());
+    ConfigToolsHooks h;
+    h.busy = [this]() -> const char* {                         // never change settings under a running firmware update
+        OtaService* s = ota_.service();
+        return s && s->busy() ? "ota_in_progress" : "";
+    };
+    h.appliedLive = [this](const std::vector<const SettingDef*>&) {
+        OtaService* s = ota_.service();                        // the only core settings applied live are the OTA schedule
+        if (!s) return;
+        OtaAutoMode m = OtaAutoMode::Off;
+        if (!parseOtaAuto(boot_.ota_auto.c_str(), m)) m = OtaAutoMode::Off;
+        s->setAuto(m, boot_.ota_interval_h);
+    };
+    h.saved = [this](const CoreConfig& saved, const std::vector<const SettingDef*>& changed) {
+        if (console_) console_->adoptSaved(saved, changed);    // a later console `save` keeps the remote change
+        std::string keys, restart;
+        for (const SettingDef* d : changed) {
+            d->set(portalCfg_, d->get(saved));                 // and so does a later portal save
+            keys += keys.empty() ? d->key : std::string(",") + d->key;
+            if (d->requires_reboot) restart += restart.empty() ? d->key : std::string(",") + d->key;
+        }
+        edcLog().printf("[config] config_set saved: %s; restart needed for: %s\n", keys.c_str(), restart.empty() ? "none" : restart.c_str());  // names only
+    };
+    configTools_.setHooks(h);
+    if (!configTools_.registerWith(mcp))
+        edcLog().println("[config] warning: the product already has a tool named config_get or config_set; the runtime's are not (all) registered");
 }
 
 void DeviceRuntime::beginOta(const OtaRuntimeInit& init) {

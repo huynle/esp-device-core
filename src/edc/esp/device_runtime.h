@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include "edc/config_tools.h"
 #include "edc/console.h"
 #include "edc/device_status.h"
 #include "edc/esp/esp_glue.h"
@@ -81,6 +82,7 @@ public:
 private:
     uint64_t nowMs() const { return (uint64_t)(esp_timer_get_time() / 1000); }
     void doFactoryReset();
+    void attachConfigTools(McpServer& mcp);
     void serviceConsole();
     // the board's LED: digitalWrite for a single-colour LED, rgbLedWrite (RMT) for a WS2812
     class BoardLed : public ILedDriver {
@@ -116,6 +118,7 @@ private:
     std::unique_ptr<PortalLogic> portalLogic_;
     std::unique_ptr<SetupPortal> portal_;
     std::unique_ptr<Console> console_;
+    ConfigTools configTools_;                                // config_get / config_set (D25): store + the boot (running) configuration
 
     bool portalRequest_ = false, factoryReset_ = false;
     uint64_t rebootAtMs_ = 0, lastStatusMs_ = 0;
