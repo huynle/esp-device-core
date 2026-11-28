@@ -29,6 +29,7 @@ struct DeviceHooks {
     std::function<void()> beforeLanOta;                      // never leave an output on across a firmware update
     std::function<std::string()> statusLineMiddle;           // 5 s line, between "tunnel=" and "heap=": " link=1 out=0 ..." (leading space)
     std::function<std::string()> consoleStatusLine;          // `status` line of the product, e.g. "psu: link=ok output=off ..."; heap numbers follow
+    std::function<std::string()> provisionRefusal;           // (0.6.0) `provision`: "" = allowed, else a short reason (e.g. "output_on")
 };
 
 struct DeviceBoard {
@@ -74,6 +75,8 @@ public:
     std::string otaCommand(const std::string& sub, const std::string& arg) override { return otaCommand(sub, arg, false); }
     std::string otaCommand(const std::string& sub, const std::string& arg, bool force) override;
     std::string identifyCommand(bool hasSeconds, int64_t seconds) override { return identifyConsoleCommand(identify_, hasSeconds, seconds); }
+    std::string deviceId() override;
+    std::string provisionRefusal() override { return hooks_.provisionRefusal ? hooks_.provisionRefusal() : std::string(); }
 
 private:
     uint64_t nowMs() const { return (uint64_t)(esp_timer_get_time() / 1000); }

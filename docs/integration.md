@@ -319,6 +319,49 @@ on GPIO 8, the ESP32-S3-DevKitC-1 on GPIO 48 (GPIO 38 on its v1.1): `DeviceBoard
 `boardInit` (UARTs, pins), `build` (everything above), `tick` (your periodic work, first in every pass), `faulted` (LED), `beforeFactoryReset`, `beforeLanOta` (never leave an output on across
 a firmware update), `statusLineMiddle` and `consoleStatusLine` (your part of the two status texts).
 
+## Provisioning over USB (`provision`, since 0.6.0)
+
+A flash page (or any script) sets a freshly flashed unit up in **one console line** over the same USB serial port, instead of a person typing
+`wifi`, `gateway`, `token`, `mqtt` and `save`. Secrets travel from the browser to the chip only: the reply never contains a setting's value, the
+log ring stores the line as `provision ***`, and the console never echoes input. Typical use: flash, wait for the `> ` prompt, send the line,
+read one JSON reply line, then reboot (or ask for it with `"reboot":true`).
+
+**Request** - one line, at most 1024 characters (every other console line stays at 256), terminated by `\n`:
+
+```
+provision {"provision_v":1,"wifi_ssid":"Home Net","wifi_pass":"...","gateway_host":"gateway.example.com","gateway_port":443,"tunnel_token":"mgt_...","mqtt_enabled":true,"mqtt_host":"mqtt.example.com","mqtt_port":8883,"mqtt_user":"lamp-e4f5","mqtt_pass":"...","device_name":"lamp-e4f5","ota_channel":"stable","reboot":true}
+```
+
+- `provision_v` (required) must be `1`. A later, incompatible format gets a new number; a device answers `bad_request` to one it does not speak.
+- Every other key is a console setting (`set <key>`): the core keys (`device_name wifi_ssid wifi_pass gateway_host gateway_port gateway_auth
+  tunnel_token mqtt_enabled mqtt_host mqtt_port mqtt_tls mqtt_user mqtt_pass mqtt_prefix ota_password ota_auto ota_interval_h ota_channel`) and
+  the product's own console-settable keys. Each value is parsed exactly like `set` (same ranges and choices; `ota_channel` `dev` only on a bench
+  build). Values may be JSON strings, whole numbers or `true`/`false` (`"8883"` and `8883`, `"on"` and `true` are the same). Keys you leave out
+  keep their saved value. `setup_pin` can never be set.
+- `reboot` (optional, default `false`): reboot 300 ms after a successful save. Never reboots when nothing was saved.
+- **All or nothing.** The request starts from the *saved* configuration (unsaved console edits are dropped, see `discarded_unsaved`), applies
+  every key, validates the result as a whole and saves it in one write. Any refused key, failed validation or flash error: nothing changes.
+- A product may refuse provisioning right now (`DeviceHooks::provisionRefusal`, e.g. `output_on` on a power supply).
+
+**Reply** - one JSON line (a page should read lines until it finds one starting with `{"provision_v":`; boot and log lines may come first):
+
+```json
+{"provision_v":1,"ok":true,"saved":true,"errors":{},"missing":[],"device_id":"a0:b1:c2:d3:e4:f5","device_name":"lamp-e4f5","config_hash":"<64 hex>","discarded_unsaved":false,"rebooting":true,"code":"saved"}
+{"provision_v":1,"ok":false,"saved":false,"errors":{"gateway_port":"gateway_port must be a number 1..65535","wifi_power":"unknown key"},"missing":[],"device_id":"a0:b1:c2:d3:e4:f5","device_name":"psu-e4f5","code":"invalid","detail":"nothing was saved"}
+```
+
+| `code` | `ok` | Meaning |
+|---|---|---|
+| `saved` | true | stored; `missing` lists what setup still needs (`wifi_ssid`, `gateway_host`, `tunnel_token`): non-empty = the unit stays in setup mode |
+| `invalid` | false | one or more keys refused: `errors` maps each key to a reason (never the value); nothing saved |
+| `bad_request` | false | not a JSON object, no or unknown `provision_v`, `reboot` not a boolean; `detail` says which |
+| `device_refused` | false | the product refuses now; `detail` is its reason |
+| `store_failed` | false | the flash write failed; nothing saved |
+
+`device_id` is the WiFi MAC (`ota_status` and the retained status use the same id), so a page can check it talks to the board it means.
+`config_hash` is the hash of the saved configuration, i.e. the `config_hash` the unit reports in its status after the reboot (non-secret settings
+only, see "The configuration hash"). `device_name` is the saved name (after a successful save, the new one).
+
 ## Finding a board (`identify`)
 
 `identify` (MCP tool, registered by the runtime for every product, since 0.5.0) and the console `identify [seconds]` make a board findable on a

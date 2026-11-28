@@ -25,9 +25,17 @@ public:
     }
     // `identify [seconds]` (hasSeconds false: no argument). Hosts without an LED service keep the default.
     virtual std::string identifyCommand(bool hasSeconds, int64_t seconds) { (void)hasSeconds; (void)seconds; return "error: identify not available"; }
+    // `provision {json}` (since 0.6.0): the device id the reply names (formatMac of the WiFi MAC; "" if unknown), and the product's
+    // reason to refuse provisioning right now ("" = allowed; e.g. "output_on"). Defaults: no id, always allowed.
+    virtual std::string deviceId() { return ""; }
+    virtual std::string provisionRefusal() { return ""; }
 };
 
 constexpr size_t CONSOLE_MAX_LINE = 256;
+// A `provision {json}` line carries every site setting incl. secrets at once (docs/integration.md "Provisioning over USB"): it may be
+// up to this long. The line buffer allows it only for lines that start with "provision"; every other line stays at 256.
+constexpr size_t CONSOLE_MAX_PROVISION_LINE = 1024;
+constexpr int PROVISION_VERSION = 1;
 
 // Accumulates serial bytes into lines. Overlong lines are flagged and dropped.
 class LineBuffer {
@@ -52,6 +60,7 @@ public:
     static std::string redactForLog(const std::string& line);
 
 private:
+    std::string provision(const std::string& payload);
     CoreConfig& working_;
     std::unique_ptr<CoreConfig> saved_;
     IConfigStore& store_;

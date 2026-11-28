@@ -97,6 +97,12 @@ void DeviceRuntime::setup(const std::function<void(CoreConfig&)>& seedFirstBoot)
     edcConsoleWriteUnlogged(sink_, "> ", 2);
 }
 
+std::string DeviceRuntime::deviceId() {
+    PlatformInfo p;
+    edcFillPlatform(p);
+    return p.wifi_mac_valid ? formatMac(p.wifi_mac) : std::string();
+}
+
 std::string DeviceRuntime::otaCommand(const std::string& sub, const std::string& arg, bool force) {
     char b[OTA_STATUS_JSON_MAX];
     otaConsoleCommand(ota_.service(), sub.c_str(), arg.c_str(), b, sizeof b, force);
@@ -137,7 +143,7 @@ void DeviceRuntime::serviceConsole() {
     while (Serial.available()) {
         LineBuffer::Result r = line_.feed((char)Serial.read());
         if (r == LineBuffer::Result::None) continue;
-        std::string out = r == LineBuffer::Result::Overflow ? "error: line too long (max 256 characters); ignored" : console_->handle(line_.line());
+        std::string out = r == LineBuffer::Result::Overflow ? "error: line too long (max 256 characters; 1024 for provision); ignored" : console_->handle(line_.line());
         if (!out.empty()) consolePrintln(sink_, out);
         edcConsoleWriteUnlogged(sink_, "> ", 2);
     }

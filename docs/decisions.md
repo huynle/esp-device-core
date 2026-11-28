@@ -153,3 +153,13 @@ Found on hardware (2026-11-28): with MQTT disabled, `ota check` called `MqttRunt
 crashed (load access fault, address 0) on every OTA check or update. `stopClients()` now disconnects only after
 `connect()` set a client (`clientSet_`). The other PubSubClient calls (`connected`, `publish`, `loop`) already check for a
 missing client. Guarded by a glue lint; the ESP glue has no host test.
+
+## D23 (0.6.0): `provision`: one-shot, all-or-nothing setup line for flash pages
+
+A flash page sets a unit up right after flashing over the same USB port (esp-fleet decision df4qjyko, A). It is a console command, not a new
+protocol: the console is already the trusted local path that may set secrets, it never echoes input, and the page needs no second parser on the
+device. JSON in one line (up to 1024 characters, only for `provision`; other lines keep 256) because the page must send every field at once and
+get a machine-readable answer. All or nothing, starting from the saved configuration, so a half-provisioned unit cannot happen and a retry is
+idempotent. Every key goes through the same `makeSetter` as `set`, so ranges, choices and the dev-channel rule cannot drift. The reply carries key
+names, codes, `config_hash` and `device_id`, never a value; the log form is `provision ***`. Improv-Serial was considered: it carries only
+Wi-Fi credentials, so the page would still need this command for the tunnel and MQTT; left out unless a page built on ESP Web Tools needs it.
