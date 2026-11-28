@@ -165,7 +165,7 @@ names, codes, `config_hash` and `device_id`, never a value; the log form is `pro
 Wi-Fi credentials, so the page would still need this command for the tunnel and MQTT; left out unless a page built on ESP Web Tools needs it.
 
 
-## D24: MQTT TLS start thresholds come from what mbedTLS allocates, and MQTT returns after a shed without a reboot
+## D24 (0.6.1): MQTT TLS start thresholds come from what mbedTLS allocates, and MQTT returns after a shed without a reboot
 
 **Found on the production unit (2026-11-28).** ESP32-C3, tunnel (wss) + MQTT (mqtts). After ~1.5 h MQTT was shed (largest block below
 `EDC_MQTT_DROP_BLOCK`, as designed), but then sat at `down: low memory (largest block 21492 B, free 83300 B)` for good: the start rule wanted a
