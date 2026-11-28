@@ -90,6 +90,17 @@ Implement `ITelemetrySource` (`latestSeq`, `sampleTimeMs`, `format`) and give it
 status document. The library decides when to publish and attaches the time; you decide the fields. `format` must not allocate. The runtime adds the device identity to your
 status document; see the next section for the whole contract.
 
+**Memory rules of the MQTT session** (thresholds in `edc_config.h`, derivation in [D24](decisions.md)). A TLS session starts only when the largest free
+block is >= `EDC_MQTT_TLS_START_BLOCK` (18432 B: one 16717 B mbedTLS record buffer plus a margin) **and** free heap is >= `EDC_MQTT_TLS_START_FREE`
+(72000 B: the ~46 KB a running session holds plus the shed line plus a margin). Right before connecting, the runtime allocates and frees both record
+buffers once; if the second does not fit, MQTT stays `down: low memory (no room for two 16717 B TLS record buffers; ...)` and checks again every
+`EDC_MQTT_MEMORY_RECHECK_MS` (10 s), without counting a failure. A running session is shed when the largest block falls below `EDC_MQTT_DROP_BLOCK`
+(10240 B) or free heap below `EDC_MQTT_DROP_FREE` (20000 B), before the MCP guard (8192 B) trips. After a shed it comes back by itself as soon as the
+heap allows (no reboot); a shed after less than 10 minutes up counts as another step of the 10 s .. 5 min backoff, so a heap that cannot hold the
+session costs at most one attempt every 5 minutes. The log ring keeps one line for the shed (`[mqtt] dropped: low memory (largest block .. B, free
+.. B); retry in 10 s`) and one for the return (`[mqtt] resumed after a low-memory shed (largest block .. B, free .. B)`). A product with its own
+mbedTLS build (different content length) sets `EDC_TLS_CONTENT_LEN`; the build fails if it is below the framework's.
+
 ## The retained status message
 
 `<prefix>/status` (prefix: the `mqtt_prefix` setting, default `<slug>/<device_name>`) carries one JSON object, published **retained** at QoS 0 right after every connect
@@ -403,6 +414,6 @@ tool of its own that formats the OTA status sizes its buffer with `OTA_STATUS_JS
 
 Everything under `src/edc/esp/` needs a device: the panic hook really being called (the `--wrap` flag) and the registers it reads, the RTC no-init record
 surviving a panic, a task-watchdog and an interrupt-watchdog reset on each chip (and being gone after a power cycle), the log mutex with other tasks printing, the TLS handshakes against a real server and the CA bundle, WiFi and the setup AP on real phones, NVS persistence across power loss,
-USB-CDC behaviour, the watchdog around blocking handshakes, the heap with two TLS sessions, the OTA download and bootloader rollback, the TX power really changing during a download (and the restore line after a failed one), whether a lower
+USB-CDC behaviour, the watchdog around blocking handshakes, the heap with two TLS sessions (and whether a session really fits at the D24 start thresholds), the OTA download and bootloader rollback, the TX power really changing during a download (and the restore line after a failed one), whether a lower
 TX power actually keeps a unit on a weak supply alive, and the LED itself (the WS2812 colour and timing through `rgbLedWrite`, the pin numbers of each dev kit, an active-low LED). `test_glue_lints` pins the properties that must never
 regress (certificate checks, no secret in a log line, the CA bundle on every session) by reading the source, and the example builds for both chips; that is the extent of automated coverage.

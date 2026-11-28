@@ -163,3 +163,49 @@ get a machine-readable answer. All or nothing, starting from the saved configura
 idempotent. Every key goes through the same `makeSetter` as `set`, so ranges, choices and the dev-channel rule cannot drift. The reply carries key
 names, codes, `config_hash` and `device_id`, never a value; the log form is `provision ***`. Improv-Serial was considered: it carries only
 Wi-Fi credentials, so the page would still need this command for the tunnel and MQTT; left out unless a page built on ESP Web Tools needs it.
+
+
+## D24: MQTT TLS start thresholds come from what mbedTLS allocates, and MQTT returns after a shed without a reboot
+
+**Found on the production unit (2026-11-28).** ESP32-C3, tunnel (wss) + MQTT (mqtts). After ~1.5 h MQTT was shed (largest block below
+`EDC_MQTT_DROP_BLOCK`, as designed), but then sat at `down: low memory (largest block 21492 B, free 83300 B)` for good: the start rule wanted a
+24576 B block, and the heap stayed fragmented at 21.5 KB although 83 KB were free. Only a power cycle brought it back. The 24576 was a guess.
+
+**What a client session allocates** (pioarduino 55.03.312, framework-arduinoespressif32 3.3.12, libs 5.5.5, esp32c3 and esp32s3 alike):
+- `framework-arduinoespressif32-libs/esp32c3/sdkconfig`: `CONFIG_MBEDTLS_SSL_MAX_CONTENT_LEN=16384`, `CONFIG_MBEDTLS_ASYMMETRIC_CONTENT_LEN`
+  and `CONFIG_MBEDTLS_SSL_VARIABLE_BUFFER_LENGTH` not set, no dynamic buffers, `CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC=y` (internal RAM),
+  `CONFIG_MBEDTLS_SSL_KEEP_PEER_CERTIFICATE=y`, TLS 1.3 off. mbedTLS 3.x ignores `MAX_CONTENT_LEN`; `mbedtls/ssl.h` defaults
+  `MBEDTLS_SSL_IN_CONTENT_LEN` = `MBEDTLS_SSL_OUT_CONTENT_LEN` = 16384.
+- `mbedtls/library/ssl_misc.h`: buffer = `MBEDTLS_SSL_HEADER_LEN` 13 + `MBEDTLS_MAX_IV_LENGTH` 16 + `MBEDTLS_SSL_MAC_ADD` 48 (SHA-384 is
+  enabled) + `MBEDTLS_SSL_PADDING_ADD` 256 (CBC is enabled) + 16384 = **16717 B**, once for in and once for out: two **separate** allocations
+  made by `mbedtls_ssl_setup` (`ssl_tls.c` upstream: `in_buf`, then `out_buf`; the .c file is not shipped with the libs). These are the largest single allocations of a session; the rest (context, handshake state, the peer certificate,
+  ECDHE/ECDSA numbers, one CA of the bundle at a time) are a few KB each.
+- Total, measured on the unit: free heap rose from ~37.5 KB to 83.3 KB when the running MQTT session was shed: **~46 KB held** by a session
+  (`EDC_MQTT_TLS_SESSION_BYTES` 46080). The handshake adds a transient on top (estimated 15-20 KB in the product notes; not measured separately).
+
+**Decision.**
+- Start TLS when largest block >= `EDC_MQTT_TLS_START_BLOCK` = **18432** (one record buffer 16717 B + ~1.7 KB for allocator headers and
+  slack) and free >= `EDC_MQTT_TLS_START_FREE` = **72000** (unchanged, now derived: session 46 KB + `EDC_MQTT_DROP_FREE` 20 KB + ~6 KB, so a
+  session that started settles above the shed line). 21492 / 83300 passes. Requiring one 33.4 KB block would be wrong: the buffers are separate.
+- The largest block says nothing about the **second** buffer. So right before DNS/TCP/TLS the glue allocates both 16717 B buffers with the same
+  caps mbedTLS uses and frees them at once (`tlsRecordBuffersFit`). No room: `MqttSession::memoryShort` -> `down: low memory (no room for two
+  16717 B TLS record buffers; ...)`, no failure counted, no backoff step, recheck after `EDC_MQTT_MEMORY_RECHECK_MS` (10 s, not every loop
+  pass). The probe takes microseconds and never blocks the loop or the tunnel. If the real connect still fails it is an ordinary failure (backoff).
+- Hysteresis: start (18432 / 72000) stays well above shed (10240 / 20000), which stays above the MCP guard (8192): drop-first ordering
+  unchanged. Against flapping, a shed resets the backoff only if the session was up for **10 minutes** (a connection loss keeps 60 s): a heap
+  that can start a session but not hold it costs one attempt per 10 s, 20 s, ... at most one per 5 minutes.
+- Log: one line at the shed (`[mqtt] dropped: low memory (largest block N B, free N B); retry in 10 s`) and one at the return (`[mqtt] resumed
+  after a low-memory shed (largest block N B, free N B)`, the heap when the connect was decided). Memory waits log once per reason; the threshold
+  wait and the probe wait share the reason "memory", so the 4 KB ring is not filled by a heap hovering around the start line.
+- `EDC_TLS_CONTENT_LEN` (16384) is the knob for a product with its own mbedTLS build; `mqtt_runtime.cpp` static_asserts it is not below the
+  framework's in/out content length, so the derivation cannot silently go stale.
+
+**Rejected.** Lowering the block threshold alone (cannot see the second buffer; would turn into repeated failing handshakes). Just attempting
+the connect on a timer (DNS + TCP probe + a blocking handshake to learn what a malloc says in microseconds). An automatic reboot (a product
+policy, not a library one; see below). Asymmetric/variable record buffers (need a rebuilt framework).
+
+**Not verifiable on the host.** That two 16717 B blocks are actually free at 21492 / 83300 on the unit (the probe answers that on the device;
+if not, MQTT now says so instead of waiting silently), the handshake transient at these numbers, and that `heap_caps_malloc` with
+`MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT` reaches the same heap mbedTLS uses (it is what `CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC` calls). A
+product that must have MQTT may add its own fallback (e.g. reboot when MQTT has been down for low memory for N minutes with the outputs off);
+the library does not.

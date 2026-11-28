@@ -332,6 +332,19 @@ void test_the_example_names_its_product_and_board_and_publishes_the_contract_key
     for (const char* k : {"\\\"fw\\\"", "\\\"level\\\"", "\\\"fw_version\\\"", "\\\"uptime_s\\\"", "\\\"wifi_rssi\\\"", "\\\"ota\\\""})
         TEST_ASSERT_TRUE_MESSAGE(has(e, k), k);
 }
+void test_mqtt_probes_room_for_both_tls_record_buffers_before_it_connects() {
+    // D24: the largest block says nothing about the SECOND 16.7 KB buffer; a malloc/free probe does, before DNS, TCP and the handshake
+    const std::string m = glue("mqtt_runtime.cpp");
+    const size_t connect = m.find("void MqttRuntime::connect(");
+    const size_t probe = m.find("tlsRecordBuffersFit()", connect);
+    const size_t dns = m.find("WiFi.hostByName(", connect);
+    TEST_ASSERT_TRUE_MESSAGE(connect != std::string::npos && probe != std::string::npos && probe < dns, "probe first, then DNS/TCP/TLS");
+    TEST_ASSERT_TRUE_MESSAGE(has(m.substr(probe, dns - probe), "session_.memoryShort("), "no room: wait and recheck, not a failure");
+    TEST_ASSERT_TRUE(has(m, "MQTT_TLS_RECORD_BUFFER_BYTES"));
+    TEST_ASSERT_TRUE_MESSAGE(has(m, "static_assert(MQTT_TLS_RECORD_BUFFER_BYTES >= MBEDTLS_SSL_IN_CONTENT_LEN + MQTT_TLS_RECORD_OVERHEAD"),
+                             "the size is checked against the framework's mbedTLS at compile time");
+    TEST_ASSERT_TRUE(has(m, "MBEDTLS_SSL_OUT_CONTENT_LEN + MQTT_TLS_RECORD_OVERHEAD"));
+}
 
 int main() {
     UNITY_BEGIN();
@@ -349,6 +362,7 @@ int main() {
     RUN_TEST(test_the_status_lines_show_min_block_and_sheds);
     RUN_TEST(test_the_heap_watermark_is_sampled_every_loop_before_the_product_and_right_after_the_mqtt_handshake);
     RUN_TEST(test_the_watchdog_is_fed_around_blocking_handshakes);
+    RUN_TEST(test_mqtt_probes_room_for_both_tls_record_buffers_before_it_connects);
     RUN_TEST(test_no_source_file_prints_logs_or_formats_a_secret);
     RUN_TEST(test_every_glue_line_goes_through_the_log_ring);
     RUN_TEST(test_the_runtime_masks_all_three_configs_and_registers_device_logs_for_every_product);

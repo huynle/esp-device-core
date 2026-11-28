@@ -121,7 +121,7 @@ void test_heap_start_thresholds_tls_is_stricter_than_plain() {
     // plenty of memory: both start
     TEST_ASSERT_TRUE(mqttHeapAllowsStart(true, 90000, 40000));
     TEST_ASSERT_TRUE(mqttHeapAllowsStart(false, 90000, 40000));
-    // TLS needs two ~16.7 KB record buffers: the largest block decides
+    // TLS needs two ~16.7 KB record buffers (allocated one at a time): the largest block must hold one of them, with a margin
     TEST_ASSERT_TRUE(mqttHeapAllowsStart(true, EDC_MQTT_TLS_START_FREE, EDC_MQTT_TLS_START_BLOCK));
     TEST_ASSERT_FALSE(mqttHeapAllowsStart(true, 90000, EDC_MQTT_TLS_START_BLOCK - 1));
     TEST_ASSERT_FALSE(mqttHeapAllowsStart(true, EDC_MQTT_TLS_START_FREE - 1, 40000));
@@ -477,6 +477,127 @@ void test_a_product_status_inside_its_budget_always_gets_the_full_identity() {
     TEST_ASSERT_EQUAL_STRING(std::string(CRASH_REASON_MAX - 1, 'r').c_str(), d["last_crash"]["reason"]);
 }
 
+// ================================================================ D24: thresholds from what an mbedTLS session allocates, recovery after a shed
+void test_the_tls_record_buffer_is_what_mbedtls_allocates_on_this_framework() {
+    // ssl_misc.h: MBEDTLS_SSL_IN_BUFFER_LEN = HEADER 13 + IV 16 + MAC 48 (SHA-384) + CBC padding 256 + content 16384 (sdkconfig), the same out
+    TEST_ASSERT_EQUAL(16384, EDC_TLS_CONTENT_LEN);
+    TEST_ASSERT_EQUAL(16717, (int)MQTT_TLS_RECORD_BUFFER_BYTES);
+}
+void test_tls_start_block_is_one_record_buffer_plus_a_margin_not_two() {
+    TEST_ASSERT_TRUE_MESSAGE(EDC_MQTT_TLS_START_BLOCK >= MQTT_TLS_RECORD_BUFFER_BYTES + 1024, "one record buffer + allocator header/alignment + slack");
+    TEST_ASSERT_TRUE_MESSAGE(EDC_MQTT_TLS_START_BLOCK < 2 * MQTT_TLS_RECORD_BUFFER_BYTES, "the two buffers are separate allocations: no need for one 33 KB hole");
+    TEST_ASSERT_FALSE(mqttHeapAllowsStart(true, 90000, MQTT_TLS_RECORD_BUFFER_BYTES));   // exactly one buffer, no margin: refused
+}
+void test_tls_start_free_holds_a_whole_session_and_stays_above_the_shed_line() {
+    TEST_ASSERT_TRUE_MESSAGE(EDC_MQTT_TLS_START_FREE >= MQTT_TLS_SESSION_BYTES + EDC_MQTT_DROP_FREE + 4096,
+                             "after the session settles, free heap is still above the shed threshold: no shed right after a start");
+    TEST_ASSERT_TRUE(MQTT_TLS_SESSION_BYTES >= 2 * MQTT_TLS_RECORD_BUFFER_BYTES);
+}
+void test_the_fragmented_heap_seen_on_the_production_unit_can_start_a_tls_session() {
+    // 2026-11-28, ~1.5 h uptime after a shed: 83300 B free, largest block 21492 B. Refused with the old 24576 B rule until a power cycle.
+    TEST_ASSERT_TRUE(mqttHeapAllowsStart(true, 83300, 21492));
+    TEST_ASSERT_FALSE_MESSAGE(mqttHeapAllowsStart(true, 37500, 28000), "a second session never starts on the heap the first one leaves");
+    TEST_ASSERT_FALSE(mqttHeapAllowsStart(true, EDC_MQTT_TLS_START_FREE - 1, 40000));
+    TEST_ASSERT_FALSE(mqttHeapAllowsStart(true, 90000, EDC_MQTT_TLS_START_BLOCK - 1));
+}
+
+static MqttInputs heap(size_t freeHeap, size_t largest, bool connected) {
+    MqttInputs in = ok(); in.free_heap = freeHeap; in.largest_block = largest; in.client_connected = connected;
+    return in;
+}
+void test_mqtt_comes_back_without_a_reboot_after_a_shed_when_the_heap_recovers() {
+    MqttSession s;
+    s.configure(true, true);
+    TEST_ASSERT_TRUE(s.tick(0, ok()) == MqttAction::Connect);
+    s.connectResult(0, true, "");
+    s.takeLog();
+    TEST_ASSERT_TRUE(s.tick(60000, heap(37500, 28000, true)) == MqttAction::None);              // both sessions up: stays up
+    const uint64_t shed = 5400000;                                                              // ~1.5 h
+    TEST_ASSERT_TRUE(s.tick(shed, heap(11840, 7156, true)) == MqttAction::Disconnect);
+    std::string l = s.takeLog();
+    TEST_ASSERT_TRUE(has(l, "low memory") && has(l, "7156") && has(l, "11840"));                 // ONE line when shed, with the numbers
+    TEST_ASSERT_EQUAL_STRING("", s.takeLog().c_str());
+    TEST_ASSERT_EQUAL(1, s.stats().sheds);
+    TEST_ASSERT_EQUAL(10000, s.retryInMs(shed));                                               // a long up time: the backoff starts at 10 s
+    TEST_ASSERT_TRUE(s.tick(shed + 9999, heap(83300, 21492, false)) == MqttAction::None);
+    TEST_ASSERT_TRUE(s.tick(shed + 10000, heap(83300, 21492, false)) == MqttAction::Connect);     // fragmented but enough: reconnects
+    s.connectResult(shed + 12000, true, "");
+    l = s.takeLog();
+    TEST_ASSERT_TRUE_MESSAGE(has(l, "resumed after a low-memory shed"), l.c_str());               // ONE line when it resumes
+    TEST_ASSERT_TRUE(has(l, "21492") && has(l, "83300"));
+    TEST_ASSERT_EQUAL_STRING("", s.takeLog().c_str());
+    TEST_ASSERT_TRUE(s.stats().connected);
+    TEST_ASSERT_EQUAL(1, s.stats().reconnects);
+    // a later ordinary reconnect does not claim to resume from a shed
+    s.tick(shed + 20000000, heap(60000, 20000, false));
+    s.takeLog();
+    TEST_ASSERT_TRUE(s.tick(shed + 20010000, heap(83300, 21492, false)) == MqttAction::Connect);
+    s.connectResult(shed + 20010000, true, "");
+    l = s.takeLog();
+    TEST_ASSERT_TRUE(has(l, "connected"));
+    TEST_ASSERT_FALSE(has(l, "shed"));
+}
+void test_repeated_sheds_soon_after_resuming_back_off_instead_of_flapping() {
+    MqttSession s;
+    s.configure(true, true);
+    uint64_t now = 0;
+    const uint32_t expect[] = {10000, 20000, 40000, 80000, 160000, 300000, 300000};
+    for (uint32_t d : expect) {
+        TEST_ASSERT_TRUE(s.tick(now, heap(83300, 21492, false)) == MqttAction::Connect);
+        s.connectResult(now, true, "");
+        now += 120000;                                                                          // up 2 min: longer than the loss rule (60 s)
+        TEST_ASSERT_TRUE(s.tick(now, heap(30000, 9000, true)) == MqttAction::Disconnect);       // ...but shed again: the heap cannot hold it
+        TEST_ASSERT_EQUAL(d, s.retryInMs(now));
+        TEST_ASSERT_TRUE(s.tick(now + d - 1, heap(83300, 21492, false)) == MqttAction::None);   // no attempt before the delay
+        now += d;
+    }
+    TEST_ASSERT_EQUAL(7, s.stats().sheds);
+}
+void test_a_shed_after_a_long_stable_session_restarts_the_backoff_at_10s() {
+    MqttSession s;
+    s.configure(true, true);
+    uint64_t now = 0;
+    for (int i = 0; i < 3; i++) {                                                               // build up some backoff
+        s.tick(now, ok()); s.connectResult(now, true, "");
+        now += 120000;
+        s.tick(now, heap(30000, 9000, true));
+        now += s.retryInMs(now);
+    }
+    TEST_ASSERT_TRUE(s.tick(now, ok()) == MqttAction::Connect);
+    s.connectResult(now, true, "");
+    now += 3600000;                                                                             // an hour up: the heap held it
+    s.tick(now, heap(30000, 9000, true));
+    TEST_ASSERT_EQUAL(10000, s.retryInMs(now));
+}
+void test_no_room_for_the_record_buffers_waits_without_a_failure_and_rechecks_later() {
+    MqttSession s;
+    s.configure(true, true);
+    TEST_ASSERT_TRUE(s.tick(0, heap(83300, 21492, false)) == MqttAction::Connect);
+    s.takeLog();
+    s.memoryShort(0, "low memory (no room for two 16717 B TLS record buffers; largest block 21492 B, free 83300 B)");
+    TEST_ASSERT_TRUE(s.state() == MqttState::Waiting);
+    TEST_ASSERT_TRUE(has(s.statusText(1), "TLS record buffers"));
+    TEST_ASSERT_TRUE(has(s.takeLog(), "TLS record buffers"));
+    TEST_ASSERT_TRUE_MESSAGE(s.stats().last_error.empty(), "waiting for memory is not an error");
+    for (uint64_t t = 1; t < EDC_MQTT_MEMORY_RECHECK_MS; t += 1000)
+        TEST_ASSERT_TRUE(s.tick(t, heap(83300, 21492, false)) == MqttAction::None);              // no probe every loop pass
+    TEST_ASSERT_TRUE(s.tick(EDC_MQTT_MEMORY_RECHECK_MS, heap(83300, 21492, false)) == MqttAction::Connect);
+    s.memoryShort(EDC_MQTT_MEMORY_RECHECK_MS, "low memory (no room for two 16717 B TLS record buffers; largest block 21492 B, free 83300 B)");
+    TEST_ASSERT_EQUAL_STRING("", s.takeLog().c_str());                                       // the same reason again: not logged again
+    TEST_ASSERT_TRUE(s.tick(2 * EDC_MQTT_MEMORY_RECHECK_MS, ok()) == MqttAction::Connect);
+    s.connectResult(2 * EDC_MQTT_MEMORY_RECHECK_MS, false, "broker not reachable on TCP (timeout)");
+    TEST_ASSERT_EQUAL_MESSAGE(10000, s.retryInMs(2 * EDC_MQTT_MEMORY_RECHECK_MS), "memory waits did not count as failures");
+}
+void test_a_recheck_delay_does_not_hold_back_wifi_or_update_handling() {
+    MqttSession s;
+    s.configure(true, true);
+    s.tick(0, ok());
+    s.memoryShort(0, "low memory (no room for two 16717 B TLS record buffers)");
+    MqttInputs down = ok(); down.wifi_ok = false;
+    s.tick(1000, down);
+    TEST_ASSERT_TRUE(has(s.statusText(1000), "wifi"));
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_publisher_emits_each_new_sample_once_newest_only);
@@ -518,5 +639,14 @@ int main() {
     RUN_TEST(test_stats_carry_enabled_tls_and_last_error);
     RUN_TEST(test_last_error_is_bounded);
     RUN_TEST(test_sample_epoch_is_derived_from_now_minus_age);
+    RUN_TEST(test_the_tls_record_buffer_is_what_mbedtls_allocates_on_this_framework);
+    RUN_TEST(test_tls_start_block_is_one_record_buffer_plus_a_margin_not_two);
+    RUN_TEST(test_tls_start_free_holds_a_whole_session_and_stays_above_the_shed_line);
+    RUN_TEST(test_the_fragmented_heap_seen_on_the_production_unit_can_start_a_tls_session);
+    RUN_TEST(test_mqtt_comes_back_without_a_reboot_after_a_shed_when_the_heap_recovers);
+    RUN_TEST(test_repeated_sheds_soon_after_resuming_back_off_instead_of_flapping);
+    RUN_TEST(test_a_shed_after_a_long_stable_session_restarts_the_backoff_at_10s);
+    RUN_TEST(test_no_room_for_the_record_buffers_waits_without_a_failure_and_rechecks_later);
+    RUN_TEST(test_a_recheck_delay_does_not_hold_back_wifi_or_update_handling);
     return UNITY_END();
 }

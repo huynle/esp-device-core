@@ -25,15 +25,22 @@
 #define EDC_BUTTON_RESET_MS 15000    // hold the button this long: factory reset
 #endif
 
-// ---- MQTT (heap thresholds: a TLS session needs ~34 KB of buffers plus a transient handshake peak) ----
+// ---- MQTT (heap thresholds, derived in docs/decisions.md D24: a TLS session allocates two separate 16717 B record buffers and holds ~46 KB
+// in total once up, plus a transient handshake peak) ----
+#ifndef EDC_TLS_CONTENT_LEN
+#define EDC_TLS_CONTENT_LEN 16384        // CONFIG_MBEDTLS_SSL_MAX_CONTENT_LEN of the framework libs (in = out, no asymmetric/variable buffers)
+#endif
+#ifndef EDC_MQTT_TLS_SESSION_BYTES
+#define EDC_MQTT_TLS_SESSION_BYTES 46080 // measured: free heap rose 37.5 KB -> 83.3 KB when a running MQTT TLS session was shed
+#endif
 #ifndef EDC_MQTT_BUFFER
 #define EDC_MQTT_BUFFER 2048         // PubSubClient packet buffer: one allocation
 #endif
 #ifndef EDC_MQTT_TLS_START_BLOCK
-#define EDC_MQTT_TLS_START_BLOCK 24576   // largest free block needed to START a TLS session
+#define EDC_MQTT_TLS_START_BLOCK 18432   // largest free block needed to START TLS: one 16717 B record buffer + ~1.7 KB margin
 #endif
 #ifndef EDC_MQTT_TLS_START_FREE
-#define EDC_MQTT_TLS_START_FREE 72000    // total free heap needed to start TLS
+#define EDC_MQTT_TLS_START_FREE 72000    // total free heap to start TLS: session (~46 KB) + EDC_MQTT_DROP_FREE + ~6 KB, so it settles above the shed line
 #endif
 #ifndef EDC_MQTT_PLAIN_START_BLOCK
 #define EDC_MQTT_PLAIN_START_BLOCK 14336
@@ -46,6 +53,10 @@
 #endif
 #ifndef EDC_MQTT_DROP_FREE
 #define EDC_MQTT_DROP_FREE 20000
+#endif
+
+#ifndef EDC_MQTT_MEMORY_RECHECK_MS
+#define EDC_MQTT_MEMORY_RECHECK_MS 10000 // the record-buffer probe found no room: try again after this long (not a failure)
 #endif
 
 // ---- features ----

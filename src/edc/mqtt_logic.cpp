@@ -55,6 +55,7 @@ uint32_t mqttBackoffMs(uint32_t failures) {
 // ---------------------------------------------------------------- session
 namespace {
 constexpr uint64_t STABLE_UP_MS = 60000;      // an up time shorter than this does not reset the backoff (flapping)
+constexpr uint64_t SHED_STABLE_UP_MS = 600000; // the same for a low-memory shed: the heap must have held the session this long (D24)
 constexpr size_t MAX_ERROR = 96;
 std::string bounded(const std::string& s) { return s.size() > MAX_ERROR ? s.substr(0, MAX_ERROR) : s; }
 }
@@ -68,13 +69,19 @@ void MqttSession::configure(bool enabled, bool tls) {
 MqttAction MqttSession::wait(const char* kind, const std::string& detail) {
     state_ = MqttState::Waiting;
     if (waitKind_ != kind) log_ = std::string("[mqtt] waiting: ") + detail;     // once per reason, not once per tick
+    if (std::string(kind) != "memory") recheckAtMs_ = 0;
     waitKind_ = kind;
     waitDetail_ = detail;
     return MqttAction::None;
 }
 
-void MqttSession::fail(uint64_t now, const std::string& reason) {
-    if (state_ == MqttState::Up && now - upSinceMs_ >= STABLE_UP_MS) failures_ = 0;
+void MqttSession::memoryShort(uint64_t now, const std::string& detail) {
+    wait("memory", detail);
+    recheckAtMs_ = now + EDC_MQTT_MEMORY_RECHECK_MS;
+}
+
+void MqttSession::fail(uint64_t now, const std::string& reason, uint64_t stableUpMs) {
+    if (state_ == MqttState::Up && now - upSinceMs_ >= stableUpMs) failures_ = 0;
     failures_++;
     lastError_ = bounded(reason);
     nextAtMs_ = now + mqttBackoffMs(failures_);
@@ -101,22 +108,26 @@ MqttAction MqttSession::tick(uint64_t now, const MqttInputs& in) {
         return d ? MqttAction::Disconnect : MqttAction::None;
     }
     if (state_ == MqttState::Up) {
-        if (!in.client_connected) { fail(now, "connection lost"); return MqttAction::None; }
+        if (!in.client_connected) { fail(now, "connection lost", STABLE_UP_MS); return MqttAction::None; }
         if (mqttHeapForcesDrop(tls_, in.free_heap, in.largest_block)) {
             sheds_++;
-            fail(now, "dropped: low memory (largest block " + std::to_string(in.largest_block) + " B, free " + std::to_string(in.free_heap) + " B)");
+            shedPending_ = true;
+            fail(now, "dropped: low memory (largest block " + std::to_string(in.largest_block) + " B, free " + std::to_string(in.free_heap) + " B)",
+                 SHED_STABLE_UP_MS);
             return MqttAction::Disconnect;
         }
         return MqttAction::None;
     }
     if (state_ == MqttState::Connecting) return MqttAction::None;       // the glue reports the result
     if (state_ == MqttState::Backoff && now < nextAtMs_) return MqttAction::None;
+    if (state_ == MqttState::Waiting && now < recheckAtMs_) return MqttAction::None;   // the buffer probe said no: not every loop pass
     if (tls_ && !in.time_valid) return wait("time", "TLS needs valid time (waiting for time sync)");
     if (tls_ && !in.tunnel_settled) return wait("tunnel", "waiting for the tunnel to settle first");
     if (!mqttHeapAllowsStart(tls_, in.free_heap, in.largest_block))
         return wait("memory", "low memory (largest block " + std::to_string(in.largest_block) + " B, free " + std::to_string(in.free_heap) + " B)");
-    state_ = MqttState::Connecting;
-    waitKind_.clear();
+    state_ = MqttState::Connecting;                                 // waitKind_ is kept: a memoryShort() right after does not log again
+    attemptFree_ = in.free_heap;
+    attemptBlock_ = in.largest_block;
     return MqttAction::Connect;
 }
 
@@ -126,10 +137,15 @@ void MqttSession::connectResult(uint64_t now, bool ok, const std::string& reason
         upSinceMs_ = now;
         if (everUp_) reconnects_++;
         everUp_ = true;
-        log_ = "[mqtt] connected";
+        waitKind_.clear();
+        recheckAtMs_ = 0;
+        log_ = shedPending_ ? "[mqtt] resumed after a low-memory shed (largest block " + std::to_string(attemptBlock_) + " B, free " +
+                                  std::to_string(attemptFree_) + " B)"
+                            : std::string("[mqtt] connected");
+        shedPending_ = false;
         return;
     }
-    fail(now, reason);
+    fail(now, reason, STABLE_UP_MS);
 }
 
 uint32_t MqttSession::retryInMs(uint64_t now) const {

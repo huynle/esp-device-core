@@ -43,6 +43,11 @@ constexpr size_t MQTT_STATUS_PRODUCT_BUDGET = MQTT_BUFFER_BYTES > MQTT_STATUS_RE
 size_t mqttStatusWithIdentity(char* buf, size_t n, size_t cap, size_t topicLen, const StatusIdentity* id);
 
 // ---- memory guard ----------------------------------------------------------------------------------------------------
+// What one mbedTLS client session allocates on the pinned framework (D24). Each record buffer (in and out, allocated one after the other by
+// mbedtls_ssl_setup) is header 13 + IV 16 + MAC 48 (SHA-384 HMAC) + CBC padding 256 + content length: 16717 B with the framework's 16384.
+constexpr size_t MQTT_TLS_RECORD_OVERHEAD = 13 + 16 + 48 + 256;
+constexpr size_t MQTT_TLS_RECORD_BUFFER_BYTES = EDC_TLS_CONTENT_LEN + MQTT_TLS_RECORD_OVERHEAD;
+constexpr size_t MQTT_TLS_SESSION_BYTES = EDC_MQTT_TLS_SESSION_BYTES;   // measured: what a running session holds in total
 bool mqttHeapAllowsStart(bool tls, size_t freeHeap, size_t largestBlock);
 bool mqttHeapForcesDrop(bool tls, size_t freeHeap, size_t largestBlock);
 
@@ -67,6 +72,8 @@ public:
     void connectResult(uint64_t nowMs, bool ok, const std::string& reason);
     void onPublish(bool ok) { if (ok) published_++; else dropped_++; }
     void onDropped() { dropped_++; }
+    // The glue found no room for the TLS record buffers right before connecting: not a failure (no backoff step), recheck later.
+    void memoryShort(uint64_t nowMs, const std::string& detail);
 
     MqttState state() const { return state_; }
     const std::string& lastError() const { return lastError_; }
@@ -76,13 +83,14 @@ public:
     std::string takeLog();                                            // one pending console line, or ""
 
 private:
-    void fail(uint64_t nowMs, const std::string& reason);
+    void fail(uint64_t nowMs, const std::string& reason, uint64_t stableUpMs);
     MqttAction wait(const char* kind, const std::string& detail);
     bool enabled_ = false, tls_ = true;
     MqttState state_ = MqttState::Off;
     uint32_t failures_ = 0, reconnects_ = 0, published_ = 0, dropped_ = 0, sheds_ = 0;
-    uint64_t nextAtMs_ = 0, upSinceMs_ = 0;
-    bool everUp_ = false;
+    uint64_t nextAtMs_ = 0, upSinceMs_ = 0, recheckAtMs_ = 0;
+    bool everUp_ = false, shedPending_ = false;             // shedPending_: the last session was shed; the next connect logs the resume
+    size_t attemptFree_ = 0, attemptBlock_ = 0;             // the heap when the current connect was decided
     std::string lastError_, waitKind_, waitDetail_, log_;
 };
 

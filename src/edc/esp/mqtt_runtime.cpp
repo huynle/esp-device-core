@@ -1,5 +1,23 @@
 #include "edc/esp/mqtt_runtime.h"
 #if defined(ARDUINO)
+#include <esp_heap_caps.h>
+#include <mbedtls/ssl.h>
+
+// D24: the pure thresholds assume the framework's record buffers; a product with a bigger mbedTLS content length must raise EDC_TLS_CONTENT_LEN.
+static_assert(MQTT_TLS_RECORD_BUFFER_BYTES >= MBEDTLS_SSL_IN_CONTENT_LEN + MQTT_TLS_RECORD_OVERHEAD, "EDC_TLS_CONTENT_LEN below the in record");
+static_assert(MQTT_TLS_RECORD_BUFFER_BYTES >= MBEDTLS_SSL_OUT_CONTENT_LEN + MQTT_TLS_RECORD_OVERHEAD, "EDC_TLS_CONTENT_LEN below the out record");
+
+// mbedtls_ssl_setup allocates the in and the out record buffer separately (internal RAM, CONFIG_MBEDTLS_INTERNAL_MEM_ALLOC). The largest free
+// block only proves room for the first, so allocate both and free them at once: microseconds, no DNS/TCP/TLS, and TLSF merges them back.
+static bool tlsRecordBuffersFit() {
+    const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+    void* in = heap_caps_malloc(MQTT_TLS_RECORD_BUFFER_BYTES, caps);
+    if (!in) return false;
+    void* out = heap_caps_malloc(MQTT_TLS_RECORD_BUFFER_BYTES, caps);
+    if (out) heap_caps_free(out);
+    heap_caps_free(in);
+    return out != nullptr;
+}
 
 void MqttRuntime::say(const std::string& s) {
     if (hooks_.log) hooks_.log(s); else edcLog().println(s.c_str());
@@ -19,6 +37,11 @@ void MqttRuntime::hold(bool on) {
 
 void MqttRuntime::connect(uint64_t now) {
     const MqttTransportPlan plan = mqttTransportPlan(cfg_);
+    if (plan.tls && !tlsRecordBuffersFit()) {                            // no room for the session: wait and recheck, not a failure
+        session_.memoryShort(now, "low memory (no room for two " + std::to_string(MQTT_TLS_RECORD_BUFFER_BYTES) + " B TLS record buffers; largest block " +
+                                      std::to_string(ESP.getMaxAllocHeap()) + " B, free " + std::to_string(ESP.getFreeHeap()) + " B)");
+        return;
+    }
     target_ = plan.tls ? plan.server_name : plan.host;                   // SNI + hostname check for TLS
     // reachability pre-check with a bounded plain TCP connect (like the tunnel): a dead broker must not block inside the TLS stack
     IPAddress ip;
