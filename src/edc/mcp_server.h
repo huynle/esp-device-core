@@ -32,6 +32,7 @@ struct Prop {
     bool hasMax; double max;
     bool hasDef; double def;
     std::vector<Prop> sub;       // Kind::Obj: the object's own (strict) properties
+    bool map = false;            // Kind::Obj (propMap): any key, each value a string, a whole number or a boolean; the tool checks them
 };
 
 // Property builders. Numbers always carry minimum/maximum unless the *Min form says otherwise.
@@ -42,6 +43,9 @@ Prop propIntMin(const char* n, bool req, const char* d, double mn);
 Prop propBoolDef(const char* n, const char* d, bool def);
 Prop propObject(const char* n, const char* d, std::vector<Prop> sub);
 Prop propStr(const char* n, bool req, const char* d, size_t maxLength);
+// (since 0.7.0) A free-form object, e.g. config_set's {key: value}: schema "additionalProperties": {"type": ["string","integer","boolean"]},
+// at least one property. The core checks that it is an object; the keys and values are the tool's to check (it can answer per key).
+Prop propMap(const char* n, bool req, const char* d);
 
 // ---------------------------------------------------------------- byte output (for streamed tool results)
 class ByteOut {

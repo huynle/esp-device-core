@@ -509,6 +509,24 @@ void test_a_product_secret_is_redacted_in_the_log_form() {
     TEST_ASSERT_EQUAL_STRING("set device_name bench", Console::redactForLog("set device_name bench").c_str());
 }
 
+// ================================================================ a remote change (config_set, D25) saved behind the console's back
+void test_adoptSaved_takes_the_changed_keys_and_keeps_unsaved_console_edits() {
+    TEST_ASSERT_TRUE(has(run("set mqtt_user bob"), "ok"));          // an unsaved console edit of another key
+    TEST_ASSERT_TRUE(con->dirty());
+    CoreConfig saved = cfg;
+    saved.mqtt_user = "";
+    saved.mqtt_host = "broker.example.com";
+    saved.ota_interval_h = 6;
+    con->adoptSaved(saved, {deviceRegistry().find("mqtt_host"), deviceRegistry().find("ota_interval_h")});
+    TEST_ASSERT_EQUAL_STRING("broker.example.com", cfg.mqtt_host.c_str());
+    TEST_ASSERT_EQUAL(6, cfg.ota_interval_h);
+    TEST_ASSERT_EQUAL_STRING_MESSAGE("bob", cfg.mqtt_user.c_str(), "the console's own unsaved edit stays");
+    TEST_ASSERT_TRUE_MESSAGE(con->dirty(), "still dirty: only mqtt_user is unsaved");
+    cfg.mqtt_user = "";                                              // undo the console edit: nothing is unsaved any more
+    TEST_ASSERT_FALSE_MESSAGE(con->dirty(), "the adopted keys count as saved");
+    TEST_ASSERT_TRUE(has(run("show"), "broker.example.com"));
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_linebuffer_basic_and_crlf);
@@ -550,6 +568,7 @@ int main() {
     RUN_TEST(test_set_every_core_key);
     RUN_TEST(test_set_errors_leave_the_config_unchanged_and_list_the_valid_keys);
     RUN_TEST(test_save_with_errors_lists_them_and_saves_nothing_and_never_leaks_a_secret);
+    RUN_TEST(test_adoptSaved_takes_the_changed_keys_and_keeps_unsaved_console_edits);
     RUN_TEST(test_factory_reset_needs_the_exact_confirmation_and_the_saved_name);
     RUN_TEST(test_a_product_command_runs_through_the_same_checked_change_and_shows_up_in_help);
     RUN_TEST(test_a_product_setting_is_settable_parsed_by_its_declared_type_and_listed_in_help);

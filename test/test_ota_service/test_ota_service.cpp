@@ -653,6 +653,28 @@ void test_status_line_suffix_is_brief_and_empty_when_idle() {
 }
 
 
+// config_set (D25) refuses while a download / verify / reboot / self-test is in progress or an update is queued
+void test_busy_is_true_while_an_update_is_queued_or_running() {
+    Rig r;
+    TEST_ASSERT_FALSE(r.svc.busy());
+    TEST_ASSERT_TRUE(r.svc.check().ok);
+    TEST_ASSERT_FALSE_MESSAGE(r.svc.busy(), "an available update is not busy");
+    TEST_ASSERT_TRUE(r.svc.update("0.4.1").ok);
+    TEST_ASSERT_TRUE_MESSAGE(r.svc.busy(), "queued");
+    r.svc.tick(1000);
+    TEST_ASSERT_TRUE(r.eng.state == fota::State::downloading);
+    TEST_ASSERT_TRUE(r.svc.busy());
+    for (fota::State s : {fota::State::verifying, fota::State::rebooting, fota::State::pending_verify}) {
+        r.eng.state = s;
+        TEST_ASSERT_TRUE(r.svc.busy());
+    }
+    for (fota::State s : {fota::State::idle, fota::State::ok, fota::State::failed, fota::State::available}) {
+        Rig q;
+        q.eng.state = s;
+        TEST_ASSERT_FALSE(q.svc.busy());
+    }
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_auto_mode_parse_and_names);
@@ -697,5 +719,6 @@ int main() {
     RUN_TEST(test_a_long_interval_does_not_overflow_32_bit_milliseconds);
     RUN_TEST(test_console_ota_commands);
     RUN_TEST(test_status_line_suffix_is_brief_and_empty_when_idle);
+    RUN_TEST(test_busy_is_true_while_an_update_is_queued_or_running);
     return UNITY_END();
 }

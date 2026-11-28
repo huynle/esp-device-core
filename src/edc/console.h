@@ -56,6 +56,10 @@ public:
     // Executes one line, returns the text to print (without trailing newline; may be empty).
     std::string handle(const std::string& line);
     bool dirty() const;
+    // (since 0.7.0) A remote change (config_set) was saved behind the console's back: take the value of every `changed` setting from `saved`
+    // into the working copy AND the console's idea of what is saved, so a later `save` keeps it and `dirty()` still means "console edits".
+    // An unsaved console edit of the same key is replaced (the saved remote value wins); other unsaved edits stay.
+    void adoptSaved(const CoreConfig& saved, const std::vector<const SettingDef*>& changed);
     // The line with secret arguments replaced by "***" - the only form allowed in logs/history.
     static std::string redactForLog(const std::string& line);
 

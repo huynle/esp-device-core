@@ -282,6 +282,33 @@ void test_no_heap_guard_by_default_and_only_a_tool_that_declares_heapExempt_pass
     TEST_ASSERT_EQUAL(503, other.http);
 }
 
+// ---------------------------------------------------------------- a free-form map argument (config_set's `changes`)
+static int mapCalls = 0;
+static std::vector<Prop> mapProps(void*) { return {propMap("changes", true, "key -> value.")}; }
+static void mapRun(void*, ToolCall& call) { mapCalls++; call.doc()["n"] = call.args["changes"].as<JsonObjectConst>().size(); call.reply(); }
+void test_a_map_property_takes_any_key_with_a_scalar_value_and_says_so_in_its_schema() {
+    build();
+    mapCalls = 0;
+    TEST_ASSERT_TRUE(S->addTool({"map", "Map", "Takes a map.", false, false, false, false, mapProps, mapRun, nullptr}));
+    Resp l; rpc(l, "tools/list");
+    JsonObject m = l.doc["result"]["tools"][4]["inputSchema"]["properties"]["changes"];
+    TEST_ASSERT_EQUAL_STRING("object", m["type"].as<const char*>());
+    JsonArray types = m["additionalProperties"]["type"];
+    TEST_ASSERT_EQUAL(3, (int)types.size());
+    TEST_ASSERT_EQUAL_STRING("string", types[0].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("integer", types[1].as<const char*>());
+    TEST_ASSERT_EQUAL_STRING("boolean", types[2].as<const char*>());
+    TEST_ASSERT_EQUAL(1, m["minProperties"].as<int>());
+    TEST_ASSERT_TRUE(m["properties"].isNull());
+    Resp r; call(r, "map", "{\"changes\":{\"a\":\"x\",\"b\":5,\"c\":true}}");
+    TEST_ASSERT_EQUAL_MESSAGE(3, r.doc["result"]["structuredContent"]["n"].as<int>(), r.raw.c_str());
+    TEST_ASSERT_EQUAL(1, mapCalls);
+    // the value type is the tool's business (it answers per key); the core still insists on an object
+    Resp bad; call(bad, "map", "{\"changes\":[1]}");
+    TEST_ASSERT_EQUAL(-32602, rpcCode(bad));
+    TEST_ASSERT_EQUAL(1, mapCalls);
+}
+
 int main() {
     UNITY_BEGIN();
     RUN_TEST(test_add_tool_rejects_bad_definitions_and_duplicates);
@@ -297,5 +324,6 @@ int main() {
     RUN_TEST(test_arguments_are_validated_against_the_declared_schema_before_the_handler_runs);
     RUN_TEST(test_heap_guard_refuses_with_503_before_executing_anything_except_the_exempt_tool);
     RUN_TEST(test_no_heap_guard_by_default_and_only_a_tool_that_declares_heapExempt_passes_it);
+    RUN_TEST(test_a_map_property_takes_any_key_with_a_scalar_value_and_says_so_in_its_schema);
     return UNITY_END();
 }

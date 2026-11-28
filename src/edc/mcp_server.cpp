@@ -9,6 +9,7 @@ Prop propIntMin(const char* n, bool req, const char* d, double mn) { return {n, 
 Prop propBoolDef(const char* n, const char* d, bool def) { return {n, Kind::Bool, false, d, false, 0, false, 0, true, def ? 1.0 : 0.0, {}}; }
 Prop propObject(const char* n, const char* d, std::vector<Prop> sub) { return {n, Kind::Obj, false, d, false, 0, false, 0, false, 0, std::move(sub)}; }
 Prop propStr(const char* n, bool req, const char* d, size_t maxLength) { return {n, Kind::Str, req, d, false, 0, true, (double)maxLength, false, 0, {}}; }
+Prop propMap(const char* n, bool req, const char* d) { return {n, Kind::Obj, req, d, false, 0, false, 0, false, 0, {}, true}; }
 
 void ByteOut::raw(const char* z) { write((const uint8_t*)z, strlen(z)); }
 
@@ -124,7 +125,7 @@ std::string validateProps(const std::vector<Prop>& props, JsonObjectConst args, 
         if (!typeOk) return std::string("argument '") + p.name + "' must be " + want;
         if (p.kind == Kind::Str && p.hasMax && strlen(v.as<const char*>()) > (size_t)p.max)
             return std::string("argument '") + p.name + "' must be at most " + std::to_string((int)p.max) + " characters";
-        if (p.kind == Kind::Obj) {
+        if (p.kind == Kind::Obj && !p.map) {
             std::string inner = validateProps(p.sub, v.as<JsonObjectConst>(), std::string(where) + "." + p.name);
             if (!inner.empty()) return inner;
         }
@@ -150,7 +151,13 @@ void describeProps(JsonObject schema, const std::vector<Prop>& props) {
             else if (isInt) o["default"] = (int64_t)p.def;
             else o["default"] = p.def;
         }
-        if (p.kind == Kind::Obj) describeProps(o, p.sub);
+        if (p.kind == Kind::Obj && p.map) {
+            JsonArray types = o["additionalProperties"]["type"].to<JsonArray>();
+            types.add("string"); types.add("integer"); types.add("boolean");
+            o["minProperties"] = 1;
+        } else if (p.kind == Kind::Obj) {
+            describeProps(o, p.sub);
+        }
         if (p.required) {
             if (required.isNull()) required = schema["required"].to<JsonArray>();
             required.add(p.name);

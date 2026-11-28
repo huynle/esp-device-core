@@ -180,6 +180,15 @@ Console::Console(CoreConfig& w, IConfigStore& s, IConsoleHost& h) : working_(w),
 
 bool Console::dirty() const { return working_ != *saved_; }
 
+void Console::adoptSaved(const CoreConfig& saved, const std::vector<const SettingDef*>& changed) {
+    for (const SettingDef* d : changed) {
+        if (!d) continue;
+        const std::string v = d->get(saved);
+        d->set(working_, v);
+        d->set(*saved_, v);
+    }
+}
+
 std::string Console::redactForLog(const std::string& line) {
     size_t p = line.find_first_not_of(" \t");
     if (p != std::string::npos && lower(line.substr(p, 9)) == "provision" && (line.size() == p + 9 || isspace((unsigned char)line[p + 9])))

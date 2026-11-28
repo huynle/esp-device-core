@@ -102,6 +102,8 @@ void OtaService::begin(uint64_t nowMs) {
     eng_.begin();
 }
 
+bool OtaService::busy() const { return queued_ || held_ || busyState(eng_.currentState()); }
+
 void OtaService::setAuto(OtaAutoMode m, uint32_t h) {
     mode_ = m;
     hours_ = h < 1 ? 1 : (h > OTA_INTERVAL_H_MAX ? OTA_INTERVAL_H_MAX : h);

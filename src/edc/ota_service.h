@@ -75,6 +75,8 @@ public:
     OtaCallResult check(bool force = false) override;
     OtaCallResult update(const char* version, bool force = false) override;   // queues; the download starts in tick()
     void setAuto(OtaAutoMode m, uint32_t intervalHours);
+    // An update is queued, its download / verify / reboot runs, or the new image still waits for its self-test (config_set refuses then).
+    bool busy() const;
     OtaAutoMode autoMode() const { return mode_; }
     uint32_t autoIntervalHours() const { return hours_; }
     // Who answers ota_status: the station WiFi MAC (formatMac, the retained status's device_id; "" when unknown) and the device name.
