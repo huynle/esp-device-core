@@ -103,6 +103,16 @@ void test_the_boot_and_the_ota_runtime_apply_the_dev_channel_opt_in() {
     TEST_ASSERT_TRUE(has(o, "otaEffectiveChannel(in.cfg->ota_channel.c_str(), deviceRegistry().profile().allow_dev_channel)"));
     TEST_ASSERT_FALSE_MESSAGE(has(o, "in.cfg->ota_channel.c_str(), manifestUrl_"), "never the raw stored channel");
 }
+void test_the_console_rx_buffer_holds_a_whole_provision_line() {
+    // The USB Serial/JTAG driver (HWCDC) keeps 256 RX bytes by default: a 900-character `provision` line sent in one write lost bytes,
+    // incl. its newline, while the loop was busy (found on hardware 2026-11-28). The runtime enlarges the RX buffer BEFORE Serial.begin.
+    const std::string m = glue("device_runtime.cpp");
+    const size_t rx = m.find("Serial.setRxBufferSize(CONSOLE_MAX_PROVISION_LINE + 256)");
+    const size_t begin = m.find("Serial.begin(");
+    TEST_ASSERT_TRUE_MESSAGE(rx != std::string::npos, "the RX buffer is sized from CONSOLE_MAX_PROVISION_LINE");
+    TEST_ASSERT_TRUE_MESSAGE(begin != std::string::npos && rx < begin, "and set before Serial.begin");
+}
+
 void test_mqtt_hold_never_touches_a_client_that_was_never_set() {
     // PubSubClient::disconnect() dereferences its network client, which is attached only in connect(). With MQTT disabled
     // (or before the first connect) an OTA check called hold(true) -> stopClients() -> disconnect() on a NULL client and
@@ -334,6 +344,7 @@ int main() {
     RUN_TEST(test_the_rollback_override_of_the_ota_library_is_not_redefined_here);
     RUN_TEST(test_the_ota_runtime_lowers_the_tx_power_for_the_download);
     RUN_TEST(test_mqtt_hold_never_touches_a_client_that_was_never_set);
+    RUN_TEST(test_the_console_rx_buffer_holds_a_whole_provision_line);
     RUN_TEST(test_console_output_uses_the_chunked_writer_and_the_tx_timeout_is_never_zero);
     RUN_TEST(test_the_status_lines_show_min_block_and_sheds);
     RUN_TEST(test_the_heap_watermark_is_sampled_every_loop_before_the_product_and_right_after_the_mqtt_handshake);

@@ -58,6 +58,9 @@ void DeviceRuntime::setup() { setup(nullptr); }
 void DeviceRuntime::setup(const std::function<void(CoreConfig&)>& seedFirstBoot) {
     slug_ = deviceRegistry().profile().slug;
     edcCrashBegin(fwVersion_);                                 // first: read (and clear) what the previous boot died of, arm the panic hook
+    // A whole `provision` line must fit: the USB Serial/JTAG driver keeps only 256 RX bytes by default and dropped the rest of a long line
+    // (newline included) while the loop was busy. ~1.3 KB of heap; must be set before begin().
+    Serial.setRxBufferSize(CONSOLE_MAX_PROVISION_LINE + 256);
     Serial.begin(115200);
     Serial.setTxTimeoutMs(10);                                 // short, bounded waits per chunk; consoleWriteAll() handles long output
     edcSecretScrubber().watch(&boot_);                         // no value of a secret setting in any of the three copies reaches the log ring
